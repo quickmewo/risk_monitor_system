@@ -1,0 +1,1948 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>风控监控中心</title>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-font-smoothing:antialiased;font-size:16px}
+body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#f0f2f8;color:#1a1d2e;min-height:100vh;display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
+
+/* ── 顶栏 ── */
+.topbar{height:52px;background:#ffffff;border-bottom:1px solid #e2e6f0;box-shadow:0 1px 3px rgba(100,110,140,.06);display:flex;align-items:center;padding:0 24px;gap:10px;flex-shrink:0}
+.logo{font-size:16px;font-weight:700;color:#3b6ff0;display:flex;align-items:center;gap:8px;margin-right:24px}
+.logo svg{width:16px;height:16px}
+.top-nav{display:flex;align-items:center;gap:2px}
+.top-nav-item{padding:6px 14px;font-size:15px;color:#5a6280;border-radius:5px;cursor:pointer;transition:all 130ms;white-space:nowrap}
+.top-nav-item:hover{background:#f0f2f8;color:#1a1d2e}
+.top-nav-item.active{background:rgba(59,111,240,.1);color:#3b6ff0}
+.topbar-right{margin-left:auto;display:flex;align-items:center;gap:14px;font-size:15px;color:#5a6280}
+.avatar{width:28px;height:28px;background:#3b6ff0;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff;font-weight:700}
+
+.tab-bar{background:#ffffff;border-bottom:1px solid #e2e6f0;padding:0 24px;display:flex;flex-shrink:0}
+.tab{padding:10px 14px;font-size:14px;cursor:pointer;color:#5a6280;border-bottom:2px solid transparent;transition:all 140ms;display:flex;align-items:center;gap:5px;white-space:nowrap}
+.tab:hover{color:#1a1d2e}
+.tab.active{color:#3b6ff0;border-bottom-color:#3b6ff0}
+
+.content{flex:1;overflow-y:auto;padding:16px 24px;display:flex;flex-direction:column;gap:14px}
+
+/* ── KPI ── */
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.kpi-card{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:14px 16px}
+.kpi-label{font-size:13px;color:#9ca3af;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}
+.kpi-value{font-size:24px;font-weight:700;color:#1a1d2e;line-height:1}
+.kpi-value.red{color:#e05c6e}.kpi-value.yellow{color:#d97706}.kpi-value.green{color:#059669}
+.kpi-foot{margin-top:5px;font-size:13px;color:#9ca3af;display:flex;align-items:center;gap:3px}
+.kpi-foot.up{color:#e05c6e}.kpi-foot.down{color:#059669}
+
+/* ═══════════════════════════
+   日历
+═══════════════════════════ */
+.date-bar{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:9px 14px;display:flex;align-items:center;gap:12px;position:relative;z-index:10}
+.date-bar-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+
+.cal-trigger{display:inline-flex;align-items:center;gap:8px;background:#f0f2f8;border:1px solid #d0d6ea;border-radius:5px;padding:6px 12px;cursor:pointer;font-size:14px;color:#1a1d2e;user-select:none;min-width:230px;transition:border-color 150ms}
+.cal-trigger:hover{border-color:#3b6ff0}
+.cal-trigger svg{color:#3b6ff0;flex-shrink:0;width:13px;height:13px}
+.mode-badge{font-size:12px;padding:2px 7px;border-radius:10px;font-weight:500;white-space:nowrap;margin-left:auto}
+.mode-badge.single{background:rgba(59,111,240,.12);color:#3b6ff0}
+.mode-badge.range{background:rgba(5,150,105,.1);color:#059669}
+
+/* popup */
+.cal-popup{
+  display:none;position:absolute;top:calc(100% + 8px);left:0;
+  width:292px;background:#f0f2f8;border:1px solid #d0d6ea;
+  border-radius:8px;box-shadow:0 8px 30px rgba(100,110,140,.18);
+  flex-direction:column;overflow:hidden;
+}
+.cal-popup.open{display:flex}
+
+.cal-hd{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 8px}
+.cal-nav-btn{background:none;border:none;cursor:pointer;color:#5a6280;width:28px;height:28px;display:flex;align-items:center;justify-content:center;border-radius:4px;transition:all 120ms}
+.cal-nav-btn:hover{color:#1a1d2e;background:#e4e8f5}
+.cal-nav-btn svg{width:14px;height:14px}
+.cal-month{font-size:15px;font-weight:600;color:#1a1d2e}
+
+.cal-wds{display:grid;grid-template-columns:repeat(7,1fr);padding:0 8px 4px}
+.cal-wd{text-align:center;font-size:12px;color:#9ca3af;padding:3px 0}
+
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);padding:0 4px 8px;gap:1px}
+
+/* 每个日期格 */
+.cd{
+  aspect-ratio:1;display:flex;align-items:center;justify-content:center;
+  font-size:14px;border-radius:4px;cursor:pointer;position:relative;
+  color:#8892a8;transition:background 60ms,color 60ms;user-select:none;
+}
+.cd.other{color:#e4e8f5;pointer-events:none}
+.cd.future{color:#2a3050;pointer-events:none;cursor:default}
+.cd.today{color:#3b6ff0;font-weight:700}
+.cd.today::after{content:'';position:absolute;bottom:3px;left:50%;transform:translateX(-50%);width:3px;height:3px;border-radius:50%;background:#3b6ff0}
+.cd:not(.other):not(.future):hover{background:#e4e8f5;color:#1a1d2e}
+
+/* 选中态 */
+.cd.s-single{background:#3b6ff0!important;color:#fff!important;font-weight:600}
+.cd.s-start{background:#3b6ff0!important;color:#fff!important;font-weight:600;border-radius:4px 0 0 4px}
+.cd.s-end{background:#3b6ff0!important;color:#fff!important;font-weight:600;border-radius:0 4px 4px 0}
+.cd.s-mid{background:rgba(59,111,240,.14)!important;color:#1a1d2e!important;border-radius:0}
+/* hover 预览 */
+.cd.h-end{background:rgba(59,111,240,.45)!important;color:#fff!important;border-radius:0 4px 4px 0}
+.cd.h-mid{background:rgba(59,111,240,.08)!important;color:#1a1d2e!important;border-radius:0}
+
+.cal-ft{border-top:1px solid #e4e8f5;padding:8px 14px;display:flex;align-items:center;gap:8px;font-size:13px;color:#9ca3af}
+.cal-hint{flex:1}
+.cal-clr{background:none;border:none;cursor:pointer;color:#9ca3af;font-size:13px;padding:3px 8px;border-radius:4px;transition:all 130ms}
+.cal-clr:hover{color:#e05c6e;background:rgba(224,92,110,.08)}
+
+.date-info{font-size:13px;color:#9ca3af}
+.date-info b{color:#8892a8}
+.ts{font-size:13px;color:#9ca3af;margin-left:auto}
+
+/* ── 主布局 ── */
+.main-layout{display:grid;grid-template-columns:300px 1fr;gap:14px;min-height:0}
+
+/* ── 左侧 ── */
+.left-panel{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;display:flex;flex-direction:column;overflow:hidden}
+.panel-hd{padding:10px 14px;border-bottom:1px solid #e2e6f0;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+.panel-title{font-size:14px;font-weight:600;color:#1a1d2e;display:flex;align-items:center;gap:6px}
+.panel-title svg{width:13px;height:13px;color:#9ca3af}
+.list-toolbar{padding:8px 10px;border-bottom:1px solid #e2e6f0;display:flex;flex-direction:column;gap:7px;flex-shrink:0}
+.search-row{display:flex;align-items:center;gap:6px;background:#f0f2f8;border:1px solid #e2e6f0;border-radius:4px;padding:5px 9px}
+.search-row input{flex:1;background:none;border:none;color:#1a1d2e;font-size:14px;outline:none}
+.search-row input::placeholder{color:#9ca3af}
+.search-row svg{width:12px;height:12px;color:#9ca3af;flex-shrink:0}
+.type-tabs{display:flex;gap:3px}
+.type-tab{flex:1;text-align:center;padding:4px 6px;border-radius:4px;font-size:13px;cursor:pointer;color:#5a6280;border:1px solid transparent;transition:all 120ms}
+.type-tab:hover{color:#1a1d2e;background:#f0f2f8}
+.type-tab.active{background:rgba(59,111,240,.1);border-color:rgba(91,142,240,.3);color:#3b6ff0}
+.target-list{overflow-y:auto;flex:1}
+.tg-label{padding:7px 14px 3px;font-size:12px;color:#9ca3af;text-transform:uppercase;letter-spacing:.08em}
+
+.tg-group{border-bottom:1px solid rgba(210,216,232,.7)}
+.tg-group-hd{padding:7px 12px 4px 14px;display:grid;grid-template-columns:8px 1fr;gap:9px;align-items:center}
+.tg-group-name{font-size:14px;color:#1a1d2e;font-weight:500}
+.tg-group-type{font-size:12px;color:#9ca3af;margin-top:1px}
+
+.tg-sub{padding:5px 12px 5px 32px;cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;transition:background 100ms;border-left:2px solid transparent}
+.tg-sub:last-of-type{margin-bottom:4px}
+.tg-sub:hover{background:#f0f2f8}
+.tg-sub.active{background:rgba(59,111,240,.06);border-left-color:#3b6ff0}
+.dim-tags{display:flex;flex-wrap:wrap;gap:4px}
+.dtag{font-size:12px;padding:1px 6px;border-radius:3px;background:#edf0f7;color:#5a6280;white-space:nowrap}
+.dtag.hl{background:rgba(59,111,240,.1);color:#3b6ff0}
+.dtag.agg{background:rgba(59,111,240,.12);color:#3b6ff0;border:1px solid rgba(91,142,240,.24)}
+.sub-metric{font-size:13px;white-space:nowrap;text-align:right}
+.sub-metric.red{color:#e05c6e}.sub-metric.yellow{color:#d97706}
+.target-list .sub-metric{display:none}
+.tg-sub{grid-template-columns:1fr}
+
+.tg-item{padding:8px 12px 8px 14px;cursor:pointer;border-bottom:1px solid rgba(210,216,232,.7);transition:background 110ms;display:grid;grid-template-columns:8px 1fr;gap:9px;align-items:center;border-left:2px solid transparent}
+.tg-item:hover{background:#f0f2f8}
+.tg-item.active{background:rgba(59,111,240,.06);border-left-color:#3b6ff0}
+.dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.d-red{background:#e05c6e;box-shadow:0 0 6px rgba(224,92,110,.4)}
+.d-yellow{background:#d97706;box-shadow:0 0 5px rgba(217,119,6,.3)}
+.d-green{background:#059669}
+.tg-metric.gray{font-size:13px;color:#9ca3af;white-space:nowrap}
+
+/* ── 右侧 ── */
+.right-panel{display:flex;flex-direction:column;gap:12px;min-width:0;overflow-y:auto}
+.detail-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.detail-name{font-size:17px;font-weight:600;color:#1a1d2e}
+.badge{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:10px;font-size:13px;font-weight:500;white-space:nowrap}
+.b-red{background:rgba(224,92,110,.15);color:#e05c6e}
+.b-yellow{background:rgba(217,119,6,.1);color:#d97706}
+.b-blue{background:rgba(59,111,240,.12);color:#3b6ff0}
+.b-gray{background:rgba(122,130,153,.12);color:#8892a8}
+.dim-filter-bar{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:9px 14px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.dim-filter-group{display:flex;align-items:center;gap:6px}
+.dim-filter-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+.sel{background:#f0f2f8;border:1px solid #e2e6f0;color:#1a1d2e;font-size:13px;padding:4px 8px;border-radius:4px;cursor:pointer;outline:none;transition:border-color 140ms}
+.sel:focus{border-color:#3b6ff0}
+.sel.hl{border-color:rgba(91,142,240,.5);background:rgba(59,111,240,.05)}
+.rule-filter-bar{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:9px 14px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.filter-group{display:flex;align-items:center;gap:7px}
+.filter-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+.seg-tabs{display:flex;gap:3px}
+.seg-tab{padding:3px 10px;border-radius:4px;font-size:13px;cursor:pointer;border:1px solid #e2e6f0;background:transparent;color:#5a6280;transition:all 120ms}
+.seg-tab:hover{background:#f0f2f8;color:#1a1d2e}
+.seg-tab.active{background:rgba(59,111,240,.1);border-color:rgba(91,142,240,.3);color:#3b6ff0}
+.summary-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.feature-kpi-row{grid-template-columns:repeat(3,1fr)}
+.sum-card{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:12px 14px}
+.sum-label{font-size:12px;color:#9ca3af;text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px}
+.sum-val{font-size:20px;font-weight:700;color:#1a1d2e}
+.sum-val.red{color:#e05c6e}.sum-val.yellow{color:#d97706}
+.alert-banner{background:rgba(224,92,110,.05);border:1px solid rgba(224,92,110,.25);border-radius:5px;padding:9px 13px;display:flex;align-items:flex-start;gap:8px;font-size:14px;color:#e05c6e;line-height:1.5}
+.alert-banner svg{flex-shrink:0;width:13px;height:13px;margin-top:1px}
+.chart-panel{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:14px}
+.chart-ph{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.chart-title{font-size:14px;font-weight:600;color:#1a1d2e}
+.chart-legend{display:flex;align-items:center;gap:12px;font-size:13px;color:#5a6280}
+.ld{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:3px}
+.chart-2col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.stats-block{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:14px;display:grid;grid-template-columns:1fr 1px 1fr;gap:16px}
+.stats-sep{background:#eaecf5}
+.stats-col-label{font-size:12px;color:#9ca3af;text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px}
+.stats-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+.stat-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.stat-card{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:12px 14px;min-height:86px;position:relative}
+.stat-card .si-label{font-size:12px;color:#9ca3af}
+.stat-main{font-size:26px;font-weight:700;color:#1a1d2e;line-height:1;margin-top:10px}
+.stat-main.red{color:#e05c6e}.stat-main.yellow{color:#d97706}
+.stat-base{position:absolute;right:12px;bottom:10px;font-size:13px;color:#9ca3af}
+.stat-base .up,.rule-card-sub .up{color:#e05c6e}
+.stat-base .down{color:#059669}
+.si-label{font-size:12px;color:#9ca3af}
+.si-val{font-size:15px;color:#1a1d2e;font-weight:500;margin-top:2px}
+.si-val.red{color:#e05c6e}.si-val.muted{color:#5a6280}
+.rule-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.rule-card{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:16px}
+.rule-card-label{font-size:13px;color:#9ca3af;margin-bottom:6px}
+.rule-card-val{font-size:30px;font-weight:700}
+.rule-card-val.red{color:#e05c6e}
+.rule-card-sub{font-size:13px;color:#9ca3af;margin-top:4px}
+.rule-card-sub .up{color:#e05c6e}
+.context-bar{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:9px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.context-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+.context-pill{font-size:13px;padding:4px 8px;border-radius:4px;background:#f0f2f8;color:#5a6280;white-space:nowrap}
+.context-pill.emph{background:rgba(59,111,240,.08);color:#3b6ff0}
+.context-helper{margin-left:auto;font-size:13px;color:#9ca3af}
+.hidden-selects{display:none}
+.expander{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;overflow:hidden}
+.exp-hd{padding:9px 14px;cursor:pointer;display:flex;align-items:center;gap:7px;font-size:14px;color:#5a6280;user-select:none;transition:background 130ms}
+.exp-hd:hover{background:#f0f2f8;color:#1a1d2e}
+.exp-hd svg{width:13px;height:13px}
+.exp-chevron{margin-left:auto;transition:transform 200ms}
+.exp-body{display:none;padding:12px 14px;border-top:1px solid #e2e6f0}
+.exp-body.open{display:block}
+
+
+.trend-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.trend-toolbar .filter-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+
+::-webkit-scrollbar{width:4px;height:4px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#e2e6f0;border-radius:3px}
+
+.b-green{background:rgba(5,150,105,.1);color:#059669}
+.page{display:flex;flex-direction:column;gap:14px}
+#page-query{display:none}
+.query-filter-bar{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:12px 14px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.query-filter-bar .filter-group{display:flex;align-items:center;gap:7px}
+.query-filter-bar .filter-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+.q-panel{display:flex;flex-direction:column;gap:12px;min-width:0}
+.q-empty{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:32px;text-align:center;color:#9ca3af;font-size:15px}
+.link-btn{margin-left:auto;background:rgba(59,111,240,.1);border:1px solid rgba(91,142,240,.3);color:#3b6ff0;border-radius:5px;padding:5px 10px;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.link-btn:hover{background:rgba(59,111,240,.16)}
+.link-btn svg{width:12px;height:12px}
+/* ── 查询分析页：全量对象 Explorer ── */
+.query-layout{display:grid;grid-template-columns:330px 1fr;gap:14px;min-height:0}
+.query-results{overflow-y:auto;flex:1}
+.q-result{padding:10px 12px;border-bottom:1px solid rgba(210,216,232,.7);cursor:pointer;border-left:2px solid transparent;transition:background 110ms;display:flex;gap:9px;align-items:flex-start}
+.q-result:hover{background:#f0f2f8}
+.q-result.active{background:rgba(59,111,240,.06);border-left-color:#3b6ff0}
+.q-result-main{min-width:0;flex:1}
+.q-result-name{font-size:14px;color:#1a1d2e;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.q-result-meta{font-size:12px;color:#9ca3af;margin-top:2px;line-height:1.4}
+.q-result-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.q-status{font-size:12px;padding:2px 7px;border-radius:10px;white-space:nowrap;font-weight:500}
+.q-status.red{background:rgba(224,92,110,.15);color:#e05c6e}
+.q-status.yellow{background:rgba(217,119,6,.1);color:#d97706}
+.q-status.green{background:rgba(5,150,105,.1);color:#059669}
+.q-list-empty{padding:28px;text-align:center;color:#9ca3af;font-size:14px}
+.q-toolbar-mini{font-size:13px;color:#9ca3af}
+.health-banner{background:rgba(5,150,105,.06);border:1px solid rgba(5,150,105,.22);color:#059669}
+.sum-sub{font-size:13px;color:#9ca3af;margin-top:5px;line-height:1.35}
+.info-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.info-card{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:12px 14px}
+.info-label{font-size:12px;color:#9ca3af;margin-bottom:5px}
+.info-val{font-size:15px;color:#1a1d2e;font-weight:600}
+.mini-table{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;overflow:hidden}
+.mini-row{display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr;gap:10px;padding:9px 12px;border-bottom:1px solid #e2e6f0;font-size:14px;color:#5a6280}
+.mini-row:last-child{border-bottom:none}
+.mini-row.hd{background:#f0f2f8;color:#9ca3af;font-size:13px}
+.alert-filter-row{display:flex;align-items:center;gap:7px}
+.alert-filter-row .filter-label{font-size:13px;color:#9ca3af;white-space:nowrap}
+.q-status.empty{display:none}
+
+
+/* 本轮增量优化：字体再放大、预警页降低信息噪音 */
+.stats-block{grid-template-columns:1fr!important}
+.stats-block .stats-sep,.stats-block .stats-sep+div{display:none!important}
+.sum-card,.rule-card{padding:16px 18px}
+.sum-label,.rule-card-label{font-size:14px!important;letter-spacing:0!important;text-transform:none!important}
+.sum-val{font-size:34px!important;line-height:1.05;margin-top:8px}
+.rule-card-val{font-size:38px!important;line-height:1.05;margin-top:8px}
+.sum-sub,.rule-card-sub{font-size:14px!important;margin-top:12px;color:#9ca3af}
+.sum-sub .up,.rule-card-sub .up{color:#e05c6e}
+.sum-sub .down,.rule-card-sub .down{color:#059669}
+.query-filter-bar{position:relative}
+.q-date-group{position:relative}
+.q-date-group .cal-popup{left:0;top:calc(100% + 8px);z-index:30}
+</style>
+</head>
+<body>
+
+<!-- 顶栏 -->
+<header class="topbar">
+  <div class="logo"><i data-lucide="zap"></i>风控监控中心</div>
+  <nav class="top-nav">
+    <div class="top-nav-item active" data-page="alert" onclick="switchPage('alert')">预警中心</div>
+    <div class="top-nav-item" data-page="query" onclick="switchPage('query')">监控查询</div>
+  </nav>
+  <div class="topbar-right">
+    <i data-lucide="bell" style="width:15px;height:15px"></i>
+    <div class="avatar">U</div><span>xxx</span>
+  </div>
+</header>
+
+<div class="content">
+
+  <div id="page-alert" class="page">
+
+  <!-- KPI -->
+  <div class="kpi-row">
+    <div class="kpi-card"><div class="kpi-label">监控目标</div><div class="kpi-value">14</div><div class="kpi-foot">特征 9 · 模型 2 · 规则 3</div></div>
+    <div class="kpi-card"><div class="kpi-label">🔴 异常（P0）</div><div class="kpi-value red">3</div><div class="kpi-foot up"><i data-lucide="arrow-up" style="width:10px;height:10px"></i>较昨日 +1</div></div>
+    <div class="kpi-card"><div class="kpi-label">🟡 警告（P1）</div><div class="kpi-value yellow">3</div><div class="kpi-foot">较昨日持平</div></div>
+    <div class="kpi-card"><div class="kpi-label">🟢 正常</div><div class="kpi-value green">8</div><div class="kpi-foot down"><i data-lucide="arrow-down" style="width:10px;height:10px"></i>较昨日 -1</div></div>
+  </div>
+
+  <!-- 日期栏 -->
+  <div class="date-bar" id="date-bar">
+    <span class="date-bar-label">查询日期</span>
+    <div class="cal-trigger" id="cal-trigger">
+      <i data-lucide="calendar"></i>
+      <span id="range-text">2026-04-27</span>
+      <span class="mode-badge single" id="mode-badge">单日</span>
+    </div>
+
+    <!-- 日历弹层 -->
+    <div class="cal-popup" id="cal-popup">
+      <div class="cal-hd">
+        <button class="cal-nav-btn" id="btn-prev"><i data-lucide="chevron-left"></i></button>
+        <span class="cal-month" id="cal-month"></span>
+        <button class="cal-nav-btn" id="btn-next"><i data-lucide="chevron-right"></i></button>
+      </div>
+      <div class="cal-wds">
+        <div class="cal-wd">日</div><div class="cal-wd">一</div><div class="cal-wd">二</div>
+        <div class="cal-wd">三</div><div class="cal-wd">四</div><div class="cal-wd">五</div><div class="cal-wd">六</div>
+      </div>
+      <div class="cal-grid" id="cal-grid"></div>
+      <div class="cal-ft">
+        <i data-lucide="info" style="width:11px;height:11px;flex-shrink:0"></i>
+        <span class="cal-hint" id="cal-hint">点击选择日期</span>
+        <button class="cal-clr" id="btn-clr">重置</button>
+      </div>
+    </div>
+
+    <div class="date-info" id="date-info">对比基准：<b>配置基线（近30天）</b></div>
+    <span class="ts">更新于 2026-04-27 06:00</span>
+  </div>
+
+  <!-- 主体 -->
+  <div class="main-layout">
+
+    <!-- 左侧列表 -->
+    <div class="left-panel">
+      <div class="panel-hd">
+        <span class="panel-title"><i data-lucide="list-filter"></i>待关注预警</span>
+        
+      </div>
+      <div class="list-toolbar">
+        <div class="search-row"><i data-lucide="search"></i><input type="text" placeholder="搜索预警事件..."></div>
+        <div class="type-tabs">
+          <div class="type-tab active" data-filter="all" onclick="setTypeTab(this)">全部 <span style="color:#9ca3af">6</span></div>
+          <div class="type-tab" data-filter="feature" onclick="setTypeTab(this)">特征 <span style="color:#9ca3af">3</span></div>
+          <div class="type-tab" data-filter="model" onclick="setTypeTab(this)">模型分 <span style="color:#9ca3af">1</span></div>
+          <div class="type-tab" data-filter="rule" onclick="setTypeTab(this)">规则 <span style="color:#9ca3af">2</span></div>
+        </div>
+      </div>
+      <div class="target-list">
+
+        <div class="tg-label" data-lv="red">🔴 异常</div>
+        <div class="tg-group" data-type="feature" data-severity="red">
+          <div class="tg-group-hd">
+            <div class="dot d-red"></div>
+            <div><div class="tg-group-name">credit_score</div><div class="tg-group-type">特征</div></div>
+          </div>
+          <div class="tg-sub active" onclick="selectSub(this,'feature',{app:'174',ch:'GG',user:'新客',psi:'0.31',lv:'red'})">
+            <div class="dim-tags"><span class="dtag hl">App 174</span><span class="dtag hl">GG</span><span class="dtag hl">新客</span></div>
+            <div class="sub-metric red">PSI 0.31</div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'feature',{app:'173',ch:'TT',user:'新客',psi:'0.28',lv:'red'})">
+            <div class="dim-tags"><span class="dtag">App 173</span><span class="dtag">TT</span><span class="dtag">新客</span></div>
+            <div class="sub-metric red">PSI 0.28</div>
+          </div>
+        </div>
+        <!-- R027: 全客群规则，2个客群各有异常 -->
+        <div class="tg-group" data-type="rule" data-severity="red">
+          <div class="tg-group-hd">
+            <div class="dot d-red"></div>
+            <div><div class="tg-group-name">reject_age</div><div class="tg-group-type">规则</div></div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'rule',{app:'174',ch:'GG',user:'新客',rate:'+22pp',lv:'red',scope:'ALL'})">
+            <div class="dim-tags"><span class="dtag">App 174</span><span class="dtag">GG</span><span class="dtag">新客</span></div>
+            <div class="sub-metric red">命中率 +22pp</div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'rule',{app:'174',ch:'GG',user:'老客',rate:'+9pp',lv:'red',scope:'ALL'})">
+            <div class="dim-tags"><span class="dtag">App 174</span><span class="dtag">GG</span><span class="dtag">老客</span></div>
+            <div class="sub-metric red">命中率 +9pp</div>
+          </div>
+        </div>
+        <!-- reject_overdue_cnt_new: 客群锁定为新客 -->
+        <div class="tg-group" data-type="rule" data-severity="red">
+          <div class="tg-group-hd">
+            <div class="dot d-red"></div>
+            <div><div class="tg-group-name">reject_overdue_cnt_new</div><div class="tg-group-type">规则</div></div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'rule',{app:'173',ch:'TT',user:'新客',rate:'+18pp',lv:'red',scope:'新客'})">
+            <div class="dim-tags"><span class="dtag">App 173</span><span class="dtag">TT</span><span class="dtag">新客</span></div>
+            <div class="sub-metric red">命中率 +18pp</div>
+          </div>
+        </div>
+
+        <div class="tg-label" data-lv="yellow">🟡 警告</div>
+        <div class="tg-group" data-type="feature" data-severity="yellow">
+          <div class="tg-group-hd">
+            <div class="dot d-yellow"></div>
+            <div><div class="tg-group-name">age</div><div class="tg-group-type">特征</div></div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'feature',{app:'180',ch:'FB',user:'老客',psi:'0.14',lv:'yellow'})">
+            <div class="dim-tags"><span class="dtag">App 180</span><span class="dtag">FB</span><span class="dtag">老客</span></div>
+            <div class="sub-metric yellow">PSI 0.14</div>
+          </div>
+        </div>
+        <div class="tg-group" data-type="model" data-severity="yellow">
+          <div class="tg-group-hd">
+            <div class="dot d-yellow"></div>
+            <div><div class="tg-group-name">score_ng_old_v3</div><div class="tg-group-type">模型分</div></div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'model',{app:'ALL',ch:'ALL',psi:'0.12',lv:'yellow'})">
+            <div class="dim-tags"><span class="dtag">ALL App</span><span class="dtag">ALL 渠道</span></div>
+            <div class="sub-metric yellow">PSI 0.12</div>
+          </div>
+        </div>
+        <div class="tg-group" data-type="feature" data-severity="yellow">
+          <div class="tg-group-hd">
+            <div class="dot d-yellow"></div>
+            <div><div class="tg-group-name">salary_fortnightly</div><div class="tg-group-type">特征</div></div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'feature',{app:'174',ch:'GG',user:'老客',psi:'0.11',lv:'yellow'})">
+            <div class="dim-tags"><span class="dtag">App 174</span><span class="dtag">GG</span><span class="dtag">老客</span></div>
+            <div class="sub-metric yellow">PSI 0.11</div>
+          </div>
+        </div>
+
+        <div class="tg-group" data-type="feature" data-severity="red" data-aggregation="app-wide">
+          <div class="tg-group-hd">
+            <div class="dot d-red"></div>
+            <div><div class="tg-group-name">app_service_status</div><div class="tg-group-type">特征 · App 维度聚合</div></div>
+          </div>
+          <div class="tg-sub" onclick="selectSub(this,'feature',{app:'ALL',ch:'ALL',user:'ALL',psi:'0.36',lv:'red',aggregation:'dimension-collapse',aggregationDimension:'app'})">
+            <div class="dim-tags"><span class="dtag agg">ALL App</span></div>
+            <div class="sub-metric red">聚合异常</div>
+          </div>
+        </div>
+
+        <!-- 正常对象不进入预警中心；可在「监控查询」中按状态查看全量对象 -->
+      </div>
+    </div>
+
+    <!-- 右侧：特征 -->
+    <div class="right-panel" id="detail-feature">
+      <div class="detail-title-row">
+        <span class="detail-name">credit_score</span>
+        <span class="badge b-red" id="feat-badge">🔴 P0 异常</span>
+        <span class="badge b-gray">特征 · 连续型</span>
+        <button class="link-btn" onclick="goToQuery('feature')"><i data-lucide="external-link"></i>深入查询分析</button>
+      </div>
+      <div class="context-bar">
+        <span class="context-label">当前异常维度</span>
+        <span class="context-pill emph" id="feat-ctx-app">App 174</span>
+        <span class="context-pill emph" id="feat-ctx-ch">GG</span>
+        <span class="context-pill emph" id="feat-ctx-user">新客</span>
+        
+        <div class="hidden-selects">
+          <select class="sel hl" id="sel-app" onchange="onDimChange()"><option>ALL</option><option selected>174</option><option>173</option><option>180</option></select>
+          <select class="sel hl" id="sel-ch" onchange="onDimChange()"><option>ALL</option><option selected>GG</option><option>FB</option><option>TT</option></select>
+          <select class="sel hl" id="sel-user" onchange="onDimChange()"><option>ALL</option><option selected>新客</option><option>老客</option></select>
+        </div>
+      </div>
+      <div class="summary-row feature-kpi-row">
+        <div class="sum-card"><div class="sum-label">缺失率</div><div class="sum-val" id="feat-miss-val">0.8%</div><div class="sum-sub" id="feat-miss-sub"><span id="feat-miss-threshold">配置阈值：5% / 10%</span> &nbsp; | &nbsp; <span class="down" id="feat-miss-delta">▼ -4.2 pp</span></div></div>
+        <div class="sum-card"><div class="sum-label">PSI</div><div class="sum-val red" id="feat-psi">0.31</div><div class="sum-sub" id="feat-psi-sub"><span id="feat-psi-threshold">配置阈值：0.10 / 0.25</span> &nbsp; | &nbsp; <span class="up" id="feat-psi-delta">▲ +0.06</span></div></div>
+        <div class="sum-card"><div class="sum-label">VIF</div><div class="sum-val" id="feat-vif-val">2.1</div></div>
+      </div>
+      <div class="alert-banner"><i data-lucide="alert-triangle"></i>分布显著左移：当日均值 598 vs 基线均值 650，均值下降 8.0%，PSI = 0.31（告警阈值 0.25）</div>
+      <div id="feat-single">
+        <div class="chart-panel" style="margin-bottom:12px">
+          <div class="chart-ph"><span class="chart-title">分布对比 — 今日 vs 基线</span><div class="chart-legend"><span><span class="ld" style="background:rgba(59,111,240,.8)"></span>今日</span><span><span class="ld" style="background:rgba(160,172,200,.5)"></span>基线</span></div></div>
+          <div style="height:200px"><canvas id="c-dist"></canvas></div>
+        </div>
+      </div>
+      <div id="feat-multi" style="display:none">
+        <div class="chart-panel"><div class="chart-ph"><span class="chart-title" id="feat-trend-title">PSI 趋势</span><div class="chart-legend"><span><span class="ld" style="background:#3b6ff0"></span>PSI</span><span><span class="ld" style="background:rgba(217,119,6,.65)"></span>P1阈值</span><span><span class="ld" style="background:rgba(224,92,110,.65)"></span>P0阈值</span></div></div><div style="height:220px"><canvas id="c-feat-trend"></canvas></div></div>
+      </div>
+    </div>
+
+    <!-- 右侧：规则 -->
+    <div class="right-panel" id="detail-rule" style="display:none">
+      <div class="detail-title-row">
+        <span class="detail-name" id="rule-name">reject_age</span>
+        <span class="badge b-red" id="rule-badge">🔴 P0 异常</span>
+        <span class="badge b-gray" id="rule-scope-badge">规则</span>
+        <span style="font-size:11px;color:#9ca3af">2026-04-27 · 1,000笔</span>
+        <button class="link-btn" onclick="goToQuery('rule')"><i data-lucide="external-link"></i>深入查询分析</button>
+      </div>
+
+      <div class="context-bar">
+        <span class="context-label">当前异常维度</span>
+        <span class="context-pill emph" id="rule-ctx-app">App 174</span>
+        <span class="context-pill emph" id="rule-ctx-ch">GG</span>
+        <span class="context-pill emph" id="rule-ctx-user">新客</span>
+        <span class="context-helper" data-baseline-label>配置基线：近30天</span>
+        <div class="hidden-selects">
+          <select class="sel" id="rule-sel-app" onchange="onRuleDimChange()"><option>ALL</option><option>174</option><option>173</option><option>180</option></select>
+          <select class="sel" id="rule-sel-ch" onchange="onRuleDimChange()"><option>ALL</option><option>GG</option><option>FB</option><option>TT</option></select>
+          <select class="sel" id="rule-sel-user" onchange="onRuleDimChange()"><option>ALL</option><option>新客</option><option>老客</option></select>
+          <span id="rule-scope-tip" style="display:none"></span>
+        </div>
+      </div>
+
+      <div class="rule-cards">
+        <div class="rule-card"><div class="rule-card-label">命中率</div><div class="rule-card-val red" id="rule-hit-rate">24.3%</div><div class="rule-card-sub">基线：<b>6.1%</b> &nbsp;|&nbsp; <span class="up" id="rule-hit-diff">▲ +18.2 pp</span></div></div>
+        <div class="rule-card"><div class="rule-card-label">命中笔数</div><div class="rule-card-val red" id="rule-hit-cnt">243</div><div class="rule-card-sub" id="rule-hit-sub">总申请 1,000 笔 | 持续 <b>2 天</b></div></div>
+      </div>
+
+      <div class="alert-banner" id="rule-alert"><i data-lucide="alert-triangle"></i>命中率较基线显著上升：24.3% vs 6.1%，偏差 +18.2 pp。可能原因：规则触发条件变化，或申请客群结构漂移。</div>
+
+      <div id="rule-single">
+        <div class="chart-panel"><div class="chart-ph"><span class="chart-title">各分组命中率对比</span></div><div style="height:190px"><canvas id="c-rule-seg"></canvas></div></div>
+      </div>
+      <!-- 规则预警页不展示趋势 expander，趋势分析迁移到查询页 -->
+    </div>
+
+    <!-- 右侧：模型分 -->
+    <div class="right-panel" id="detail-model" style="display:none">
+      <div class="detail-title-row"><span class="detail-name">score_ng_old_v3</span><span class="badge b-yellow">🟡 P1 警告</span><span class="badge b-gray">模型分</span></div>
+      <div class="context-bar"><span class="context-label">当前异常维度</span><span class="context-pill emph" id="model-ctx-app">ALL App</span><span class="context-pill emph" id="model-ctx-ch">ALL 渠道</span><span class="context-helper" data-baseline-label>配置基线：近30天</span><div class="hidden-selects"><select id="model-sel-app"><option selected>ALL</option><option>174</option><option>180</option></select><select id="model-sel-ch"><option selected>ALL</option><option>GG</option><option>FB</option><option>TT</option></select></div></div>
+      <div class="summary-row model-kpi-row">
+        <div class="sum-card"><div class="sum-label">AUC</div><div class="sum-val yellow" id="model-auc">0.742</div><div class="sum-sub" id="model-auc-sub"><span id="model-auc-threshold">配置阈值：0.75 / 0.70</span> &nbsp; | &nbsp; <span class="up">▼ -0.026</span></div></div>
+        <div class="sum-card"><div class="sum-label">KS</div><div class="sum-val yellow" id="model-ks">0.318</div><div class="sum-sub" id="model-ks-sub"><span id="model-ks-threshold">配置阈值：0.33 / 0.28</span> &nbsp; | &nbsp; <span class="up">▼ -0.023</span></div></div>
+        <div class="sum-card"><div class="sum-label">Lift</div><div class="sum-val yellow" id="model-lift">2.64</div><div class="sum-sub" id="model-lift-sub"><span id="model-lift-threshold">配置阈值：2.70 / 2.40</span> &nbsp; | &nbsp; <span class="up">▼ -0.06</span></div></div>
+        <div class="sum-card"><div class="sum-label">PSI</div><div class="sum-val yellow" id="model-psi">0.12</div><div class="sum-sub" id="model-psi-sub"><span id="model-psi-threshold">配置阈值：0.10 / 0.25</span> &nbsp; | &nbsp; <span class="up">▲ +0.02</span></div></div>
+        <div class="sum-card"><div class="sum-label">均值 μ</div><div class="sum-val" id="model-mean">412</div></div>
+        <div class="sum-card"><div class="sum-label">标准差 σ</div><div class="sum-val" id="model-std">86</div></div>
+        <div class="sum-card"><div class="sum-label">Skew</div><div class="sum-val" id="model-skew">-0.42</div></div>
+      </div>
+      <div id="model-single"><div class="chart-panel"><div class="chart-ph"><span class="chart-title">模型分分布（等频分箱）</span><div class="chart-legend"><span><span class="ld" style="background:rgba(59,111,240,.8)"></span>今日</span><span><span class="ld" style="background:rgba(160,172,200,.5)"></span>基线</span></div></div><div style="height:200px"><canvas id="c-model-dist"></canvas></div></div></div>
+    </div>
+
+  </div>
+
+  </div><!-- /page-alert -->
+
+  <div id="page-query" class="page">
+    <div class="query-filter-bar">
+      <div class="filter-group"><span class="filter-label">目标类型</span>
+        <select class="sel hl" id="q-type" onchange="onQTypeChange()"><option value="all">全部</option><option value="feature">特征</option><option value="rule">规则</option><option value="model">模型分</option></select>
+      </div>
+      <div class="filter-group"><span class="filter-label">关键词</span>
+        <div class="search-row" style="width:230px"><i data-lucide="search"></i><input id="q-search" type="text" placeholder="搜索 credit_score / reject_age" oninput="renderQueryList()"></div>
+      </div>
+      <div class="filter-group"><span class="filter-label">App</span>
+        <select class="sel" id="q-sel-app" onchange="onQDimChange()"><option selected>ALL</option><option>174</option><option>173</option><option>180</option></select>
+      </div>
+      <div class="filter-group"><span class="filter-label">渠道</span>
+        <select class="sel" id="q-sel-ch" onchange="onQDimChange()"><option selected>ALL</option><option>GG</option><option>FB</option><option>TT</option></select>
+      </div>
+      <div class="filter-group"><span class="filter-label">客群</span>
+        <select class="sel" id="q-sel-user" onchange="onQDimChange()"><option selected>ALL</option><option>新客</option><option>老客</option></select>
+      </div>
+      <div class="filter-group q-date-group"><span class="filter-label">日期</span>
+        <div class="cal-trigger" id="q-cal-trigger" style="min-width:230px">
+          <i data-lucide="calendar"></i>
+          <span id="q-range-text">2026-04-27</span>
+          <span class="mode-badge single" id="q-mode-badge">单日</span>
+        </div>
+        <div class="cal-popup" id="q-cal-popup">
+          <div class="cal-hd">
+            <button class="cal-nav-btn" id="q-btn-prev"><i data-lucide="chevron-left"></i></button>
+            <span class="cal-month" id="q-cal-month"></span>
+            <button class="cal-nav-btn" id="q-btn-next"><i data-lucide="chevron-right"></i></button>
+          </div>
+          <div class="cal-wds"><div class="cal-wd">日</div><div class="cal-wd">一</div><div class="cal-wd">二</div><div class="cal-wd">三</div><div class="cal-wd">四</div><div class="cal-wd">五</div><div class="cal-wd">六</div></div>
+          <div class="cal-grid" id="q-cal-grid"></div>
+          <div class="cal-ft"><i data-lucide="info" style="width:11px;height:11px;flex-shrink:0"></i><span class="cal-hint" id="q-cal-hint">点击选择开始日期</span><button class="cal-clr" id="q-btn-clr">重置</button></div>
+        </div>
+        <input id="q-date-start" type="hidden" value="2026-04-27"><input id="q-date-end" type="hidden" value="2026-04-27">
+      </div>
+      <div class="filter-group"><span class="filter-label">对比基准</span><select class="sel" id="q-baseline-mode" onchange="toggleBaselineCustom()"><option value="30d">配置基线：近30天</option><option value="snapshot">上线快照</option><option value="custom">自定义</option></select></div>
+      <div class="filter-group q-date-group" id="q-baseline-custom" style="display:none"><span class="filter-label">基线区间</span>
+        <div class="cal-trigger" id="q-base-cal-trigger" style="min-width:230px">
+          <i data-lucide="calendar"></i>
+          <span id="q-base-range-text">2026-03-01  ~  2026-03-31</span>
+          <span class="mode-badge range" id="q-base-mode-badge">31 天</span>
+        </div>
+        <div class="cal-popup" id="q-base-cal-popup">
+          <div class="cal-hd">
+            <button class="cal-nav-btn" id="q-base-btn-prev"><i data-lucide="chevron-left"></i></button>
+            <span class="cal-month" id="q-base-cal-month"></span>
+            <button class="cal-nav-btn" id="q-base-btn-next"><i data-lucide="chevron-right"></i></button>
+          </div>
+          <div class="cal-wds"><div class="cal-wd">日</div><div class="cal-wd">一</div><div class="cal-wd">二</div><div class="cal-wd">三</div><div class="cal-wd">四</div><div class="cal-wd">五</div><div class="cal-wd">六</div></div>
+          <div class="cal-grid" id="q-base-cal-grid"></div>
+          <div class="cal-ft"><i data-lucide="info" style="width:11px;height:11px;flex-shrink:0"></i><span class="cal-hint" id="q-base-cal-hint">点击选择开始日期</span><button class="cal-clr" id="q-base-btn-clr">重置</button></div>
+        </div>
+        <input id="q-base-start" type="hidden" value="2026-03-01"><input id="q-base-end" type="hidden" value="2026-03-31">
+      </div>
+      <select class="sel hl" id="q-target" onchange="onQTargetChange()" style="display:none"></select>
+    </div>
+
+    <div class="query-layout">
+      <div class="left-panel">
+        <div class="panel-hd">
+          <span class="panel-title"><i data-lucide="database"></i>监控对象</span>
+          <span class="q-toolbar-mini" id="q-result-count">0 个</span>
+        </div>
+        <div class="list-toolbar">
+          <div class="type-tabs">
+            <div class="type-tab active" data-qquick="all" onclick="setQQuick(this,'all')">全部</div>
+            <div class="type-tab" data-qquick="red" onclick="setQQuick(this,'red')">异常</div>
+            <div class="type-tab" data-qquick="yellow" onclick="setQQuick(this,'yellow')">警告</div>
+            <div class="type-tab" data-qquick="normal" onclick="setQQuick(this,'normal')">正常</div>
+          </div>
+        </div>
+        <div class="query-results" id="q-results"></div>
+      </div>
+
+      <div class="right-panel" style="gap:12px">
+        <div class="q-panel" id="q-detail-feature">
+          <div class="detail-title-row"><span class="detail-name" id="q-feat-name">credit_score</span><span class="badge b-red" id="q-feat-badge">🔴 P0 异常</span><span class="badge b-gray">特征 · 连续型</span></div><div class="context-bar"><span class="context-label">当前查询维度</span><span class="context-pill" id="q-feat-dim-app">ALL App</span><span class="context-pill" id="q-feat-dim-ch">ALL 渠道</span><span class="context-pill" id="q-feat-dim-user">ALL 客群</span><div class="filter-group"><span class="filter-label">订单状态</span><select class="sel hl" id="q-feat-order-status" onchange="onQOrderStatusChange()"><option value="apply" selected>申请</option><option value="loan">放款</option></select></div><span class="context-helper" id="q-feat-date-text">2026-04-27 · 配置基线：近30天</span></div>
+          <div class="summary-row feature-kpi-row">
+            <div class="sum-card"><div class="sum-label">缺失率</div><div class="sum-val" id="q-feat-miss">0.8%</div><div class="sum-sub" id="q-feat-miss-sub"><span id="q-feat-miss-threshold">配置阈值：5% / 10%</span> &nbsp; | &nbsp; <span class="down" id="q-feat-miss-delta">▼ -4.2 pp</span></div></div>
+            <div class="sum-card"><div class="sum-label">PSI</div><div class="sum-val red" id="q-feat-psi">0.31</div><div class="sum-sub" id="q-feat-psi-sub"><span id="q-feat-psi-threshold">配置阈值：0.10 / 0.25</span> &nbsp; | &nbsp; <span class="up" id="q-feat-psi-delta">▲ +0.06</span></div></div>
+            <div class="sum-card"><div class="sum-label">VIF</div><div class="sum-val" id="q-feat-vif">2.1</div></div>
+          </div>
+          <div class="alert-banner" id="q-feat-alert"><i data-lucide="alert-triangle"></i>分布显著左移：当日均值 598 vs 基线 650，下降 8.0%，PSI = 0.31（阈值 0.25）</div>
+          <div class="chart-panel"><div class="chart-ph"><span class="chart-title">分布对比 — 当前日期 vs 基线</span><div class="chart-legend"><span><span class="ld" style="background:rgba(59,111,240,.8)"></span>当前</span><span><span class="ld" style="background:rgba(160,172,200,.5)"></span>基线</span></div></div><div style="height:220px"><canvas id="q-c-dist"></canvas></div></div><div class="chart-panel"><div class="chart-ph"><span class="chart-title">特征分箱坏账率 · 样本占比</span></div><div style="height:220px"><canvas id="q-c-feat-bad-trend"></canvas></div></div>
+          <div class="expander"><div class="exp-hd" onclick="toggleExp(this,'qhf')"><i data-lucide="trending-up"></i>指标趋势<i data-lucide="chevron-down" class="exp-chevron"></i></div><div class="exp-body" id="exp-qhf"><div class="trend-toolbar"><span class="filter-label">指标</span><select class="sel hl" id="q-feat-trend-metric" onchange="refreshQFeat()"><option value="missingRate">缺失率</option><option value="psi" selected>PSI</option><option value="vif">VIF</option></select><span class="filter-label">横坐标间隔</span><select class="sel" id="q-feat-trend-interval" onchange="refreshQFeat()"><option value="1" selected>1天 · 近30天</option><option value="7">7天 · 近5期</option><option value="14">14天 · 近5期</option></select></div><div style="height:160px"><canvas id="q-c-feat-trend"></canvas></div></div></div>
+          <div class="expander"><div class="exp-hd" onclick="toggleExp(this,'qfhist')"><i data-lucide="history"></i>历史预警记录<i data-lucide="chevron-down" class="exp-chevron"></i></div><div class="exp-body" id="exp-qfhist"><div class="mini-table"><div class="mini-row hd"><span>日期</span><span>等级</span><span>指标</span><span>维度</span></div><div class="mini-row"><span>2026-04-27</span><span>P0</span><span>PSI 0.31</span><span>174/GG/新客</span></div><div class="mini-row"><span>2026-04-26</span><span>P0</span><span>PSI 0.29</span><span>174/GG/新客</span></div></div></div></div>
+        </div>
+
+        <div class="q-panel" id="q-detail-rule" style="display:none">
+          <div class="detail-title-row"><span class="detail-name" id="q-rule-name">reject_age</span><span class="badge b-red" id="q-rule-badge">🔴 P0 异常</span><span class="badge b-gray">规则</span></div><div class="context-bar"><span class="context-label">当前查询维度</span><span class="context-pill" id="q-rule-dim-app">ALL App</span><span class="context-pill" id="q-rule-dim-ch">ALL 渠道</span><span class="context-pill" id="q-rule-dim-user">ALL 客群</span><span class="context-helper" id="q-rule-date-text">2026-04-27 · 配置基线：近30天</span></div>
+          <div class="rule-cards">
+            <div class="rule-card"><div class="rule-card-label">命中率</div><div class="rule-card-val red" id="q-rule-hit-rate">24.3%</div><div class="rule-card-sub">基线：<b id="q-rule-base">6.1%</b> &nbsp;|&nbsp; <span class="up" id="q-rule-hit-diff">▲ +18.2 pp</span></div></div>
+            <div class="rule-card"><div class="rule-card-label">命中笔数</div><div class="rule-card-val red" id="q-rule-cnt">243</div><div class="rule-card-sub" id="q-rule-hit-sub">总申请 1,000 笔 | 持续 <b>2 天</b></div></div>
+          </div>
+          <div class="alert-banner" id="q-rule-alert"><i data-lucide="alert-triangle"></i>命中率较基线显著上升：24.3% vs 6.1%（+18.2 pp），持续 2 天。</div>
+          <div class="chart-panel"><div class="chart-ph"><span class="chart-title">各分组命中率对比</span></div><div style="height:210px"><canvas id="q-c-rule-seg"></canvas></div></div>
+          <div class="expander"><div class="exp-hd" onclick="toggleExp(this,'qhr')"><i data-lucide="trending-up"></i>指标趋势<i data-lucide="chevron-down" class="exp-chevron"></i></div><div class="exp-body" id="exp-qhr"><div class="trend-toolbar"><span class="filter-label">指标</span><select class="sel hl" id="q-rule-trend-metric" onchange="refreshQRule()"><option value="hitRate" selected>命中率</option><option value="hitCount">命中笔数</option></select><span class="filter-label">横坐标间隔</span><select class="sel" id="q-rule-trend-interval" onchange="refreshQRule()"><option value="1" selected>1天 · 近30天</option><option value="7">7天 · 近5期</option><option value="14">14天 · 近5期</option></select></div><div style="height:170px"><canvas id="q-c-rule-trend"></canvas></div></div></div>
+          <div class="expander"><div class="exp-hd" onclick="toggleExp(this,'qrhist')"><i data-lucide="history"></i>历史预警记录<i data-lucide="chevron-down" class="exp-chevron"></i></div><div class="exp-body" id="exp-qrhist"><div class="mini-table"><div class="mini-row hd"><span>日期</span><span>等级</span><span>指标</span><span>维度</span></div><div class="mini-row"><span>2026-04-27</span><span>P0</span><span>+18.2pp</span><span>174/GG/新客</span></div><div class="mini-row"><span>2026-04-26</span><span>P1</span><span>+9.0pp</span><span>174/GG/老客</span></div></div></div></div>
+        </div>
+
+        <div class="q-panel" id="q-detail-model" style="display:none">
+          <div class="detail-title-row"><span class="detail-name" id="q-model-name">score_ng_old_v3</span><span class="badge b-yellow">🟡 P1 警告</span><span class="badge b-gray">模型分</span></div><div class="context-bar"><span class="context-label">当前查询维度</span><span class="context-pill" id="q-model-dim-app">ALL App</span><span class="context-pill" id="q-model-dim-ch">ALL 渠道</span><span class="context-pill" id="q-model-dim-user">ALL 客群</span><div class="filter-group"><span class="filter-label">订单状态</span><select class="sel hl" id="q-model-order-status" onchange="onQOrderStatusChange()"><option value="apply" selected>申请</option><option value="loan">放款</option></select></div><span class="context-helper" id="q-model-date-text">2026-04-27 · 配置基线：近30天</span></div>
+          <div class="summary-row model-kpi-row">
+            <div class="sum-card"><div class="sum-label">AUC</div><div class="sum-val yellow" id="q-model-auc">0.742</div><div class="sum-sub" id="q-model-auc-sub"><span id="q-model-auc-threshold">配置阈值：0.75 / 0.70</span> &nbsp; | &nbsp; <span class="up" id="q-model-auc-delta">▼ -0.026</span></div></div>
+            <div class="sum-card"><div class="sum-label">KS</div><div class="sum-val yellow" id="q-model-ks">0.318</div><div class="sum-sub" id="q-model-ks-sub"><span id="q-model-ks-threshold">配置阈值：0.33 / 0.28</span> &nbsp; | &nbsp; <span class="up" id="q-model-ks-delta">▼ -0.023</span></div></div>
+            <div class="sum-card"><div class="sum-label">Lift</div><div class="sum-val yellow" id="q-model-lift">2.64</div><div class="sum-sub" id="q-model-lift-sub"><span id="q-model-lift-threshold">配置阈值：2.70 / 2.40</span> &nbsp; | &nbsp; <span class="up" id="q-model-lift-delta">▼ -0.06</span></div></div>
+            <div class="sum-card"><div class="sum-label">PSI</div><div class="sum-val yellow" id="q-model-psi">0.12</div><div class="sum-sub" id="q-model-psi-sub"><span id="q-model-psi-threshold">配置阈值：0.10 / 0.25</span> &nbsp; | &nbsp; <span class="up" id="q-model-psi-delta">▲ +0.02</span></div></div>
+            <div class="sum-card"><div class="sum-label">均值 μ</div><div class="sum-val" id="q-model-mean">412</div></div>
+            <div class="sum-card"><div class="sum-label">标准差 σ</div><div class="sum-val" id="q-model-std">86</div></div>
+            <div class="sum-card"><div class="sum-label">Skew</div><div class="sum-val" id="q-model-skew">-0.42</div></div>
+          </div>
+          <div class="alert-banner"><i data-lucide="alert-triangle"></i>模型分低分段占比升高，建议核查上游特征分布与近期策略调整。</div>
+          <div class="chart-panel"><div class="chart-ph"><span class="chart-title">模型分分布（等频分箱）</span></div><div style="height:220px"><canvas id="q-c-model-dist"></canvas></div></div><div class="chart-panel"><div class="chart-ph"><span class="chart-title">模型分等频分箱坏账率 · 样本占比</span></div><div style="height:220px"><canvas id="q-c-model-bad-trend"></canvas></div></div><div class="expander"><div class="exp-hd" onclick="toggleExp(this,'qmt')"><i data-lucide="trending-up"></i>指标趋势<i data-lucide="chevron-down" class="exp-chevron"></i></div><div class="exp-body" id="exp-qmt"><div class="trend-toolbar"><span class="filter-label">指标</span><select class="sel hl" id="q-model-trend-metric" onchange="refreshQModel()"><option value="auc" selected>AUC</option><option value="ks">KS</option><option value="lift">Lift</option><option value="psi">PSI</option><option value="mean">均值 μ</option><option value="std">标准差 σ</option><option value="skew">Skew</option></select><span class="filter-label">横坐标间隔</span><select class="sel" id="q-model-trend-interval" onchange="refreshQModel()"><option value="1" selected>1天 · 近30天</option><option value="7">7天 · 近5期</option><option value="14">14天 · 近5期</option></select></div><div style="height:170px"><canvas id="q-c-model-trend"></canvas></div></div></div><div class="expander"><div class="exp-hd" onclick="toggleExp(this,'qmhist')"><i data-lucide="history"></i>历史预警记录<i data-lucide="chevron-down" class="exp-chevron"></i></div><div class="exp-body" id="exp-qmhist"><div class="mini-table"><div class="mini-row hd"><span>日期</span><span>等级</span><span>指标</span><span>维度</span></div><div class="mini-row"><span>2026-04-27</span><span>P1</span><span>PSI 0.12</span><span>ALL</span></div></div></div></div>
+        </div>
+      </div>
+    </div>
+  </div><!-- /page-query -->
+
+</div>
+
+<script>
+lucide.createIcons();
+
+/* ══════════════════════════════════════
+   监控规则配置预留区
+   说明：当前为前端内置占位配置。后续接入统一风控系统时，
+   可拆成 /config/monitorRuleConfig.json，或改为由后端接口返回。
+   页面只读取配置并渲染，不把阈值/等级判断硬编码在业务组件里。
+══════════════════════════════════════ */
+const MONITOR_RULE_CONFIG = {
+  version: 'draft-2026-04-29',
+  source: 'frontend-placeholder',
+  baselineConfig: {
+    defaultMode: '30d',
+    label: '配置基线：近30天',
+    compareText: '配置基线（近30天）',
+    options: {
+      '30d': { label: '近30天', description: '默认与最近30天稳定窗口对比' },
+      snapshot: { label: '上线快照', description: '与模型/规则上线时留存快照对比' },
+      custom: { label: '自定义区间', description: '由业务侧指定历史基准区间' }
+    }
+  },
+  dimensionAggregation: {
+    enabled: true,
+    strategy: 'dimension_value_collapse',
+    // 当某个维度本身异常，导致其下游组合几乎全部异常时，列表只展示该异常维度本身。
+    // 例如：App整体异常 -> 仅展示 ALL App；渠道整体异常 -> 仅展示 ALL 渠道。
+    labels: {
+      app: 'ALL App',
+      ch: 'ALL 渠道',
+      user: 'ALL 客群',
+      orderStatus: 'ALL 订单状态'
+    },
+    collapseDimensions: ['app', 'ch', 'user', 'orderStatus'],
+    coverageThreshold: 0.95,
+    minCombinationCount: 8,
+    description: '当某个维度取值导致几乎所有下钻组合同时异常时，监控列表只聚合展示该维度，例如 ALL App / ALL 渠道，避免展示笛卡尔积组合。'
+  },
+  orderStatuses: [
+    { value: 'apply', label: '申请' },
+    { value: 'loan', label: '放款' }
+  ],
+  metricDisplay: {
+    feature: ['missingRate', 'psi', 'vif'],
+    model: ['auc', 'ks', 'lift', 'psi', 'mean', 'std', 'skew'],
+    rule: ['hitRate', 'hitCount']
+  },
+  thresholds: {
+    feature: {
+      missingRate: { warning: 0.05, critical: 0.10, unit: '%', direction: 'up', label: '配置阈值：5% / 10%' },
+      psi:         { warning: 0.10, critical: 0.25, unit: '',  direction: 'up', label: '配置阈值：0.10 / 0.25' },
+      vif:         { warning: null, critical: null, unit: '',  direction: 'none', label: '' }
+    },
+    model: {
+      // direction = down：指标低于阈值触发；direction = up：指标高于阈值触发
+      auc:  { warning: 0.75, critical: 0.70, direction: 'down', label: '配置阈值：0.75 / 0.70' },
+      ks:   { warning: 0.33, critical: 0.28, direction: 'down', label: '配置阈值：0.33 / 0.28' },
+      lift: { warning: 2.70, critical: 2.40, direction: 'down', label: '配置阈值：2.70 / 2.40' },
+      psi:  { warning: 0.10, critical: 0.25, direction: 'up',   label: '配置阈值：0.10 / 0.25' },
+      mean: { warning: null, critical: null, direction: 'none', label: '' },
+      std:  { warning: null, critical: null, direction: 'none', label: '' },
+      skew: { warning: null, critical: null, direction: 'none', label: '' }
+    },
+    rule: {
+      hitRateIncrease: { warning: 0.05, critical: 0.10, unit: 'pp', direction: 'up', label: '命中率偏移阈值：5pp / 10pp' }
+    }
+  },
+  levelMap: {
+    normal: { badge: '✅ 正常', className: 'b-green' },
+    yellow: { badge: '🟡 P1 警告', className: 'b-yellow' },
+    red:    { badge: '🔴 P0 异常', className: 'b-red' }
+  },
+  alertReasonMode: 'template', // template = 根据配置阈值 + 指标结果生成提示；不是 LLM 实时生成
+  alertTemplates: {
+    featurePsi: '{levelText}：PSI {psi} {action}配置阈值 {threshold}；分布{shiftDirection}，当前均值 {mean} vs 基线均值 {baseMean}。',
+    ruleHitRate: '{levelText}：命中率较基线偏移 {diff}，已达到配置阈值，请核查规则条件或客群结构变化。',
+    modelPsi: '{levelText}：PSI {psi} 达到配置阈值，建议核查模型分分布与上游特征漂移。'
+  },
+  dataContract: {
+    // 后续接口建议返回：对象类型、对象编码、日期区间、维度、订单状态、指标值、基线值、等级、触发原因
+    requiredFields: ['objectType','objectCode','dateRange','dimensions','orderStatus','metrics','baseline','level','reason']
+  }
+};
+
+/* ══════════════════════════════════════
+   日历 — 完全重写，避免事件干扰
+══════════════════════════════════════ */
+const TODAY = new Date(2026, 3, 27);  // 2026-04-27
+const d2t   = d => d ? new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() : null;
+const t2d   = t => new Date(t);
+const fmt   = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+
+let calYear  = 2026, calMon = 3;   // 当前视图（月份 0-based）
+let pickA    = d2t(TODAY);         // 已确认起点时间戳
+let pickB    = null;               // 已确认终点时间戳
+let hoverT   = null;               // hover 预览时间戳
+let waitEnd  = false;              // true = 已选起点，等终点
+
+const MONTH_NAMES = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
+const todayT = d2t(TODAY);
+
+function renderCal() {
+  document.getElementById('cal-month').textContent = `${calYear} 年 ${MONTH_NAMES[calMon]}`;
+  const grid = document.getElementById('cal-grid');
+  grid.innerHTML = '';
+
+  const firstDow = new Date(calYear, calMon, 1).getDay();
+  const lastDay  = new Date(calYear, calMon + 1, 0).getDate();
+
+  // 决定高亮区间
+  let lo = pickA, hi = pickB;
+  if (waitEnd && hoverT) {
+    lo = Math.min(pickA, hoverT);
+    hi = Math.max(pickA, hoverT);
+  } else if (pickA && pickB) {
+    lo = Math.min(pickA, pickB);
+    hi = Math.max(pickA, pickB);
+  }
+  const single = pickA && !pickB && !waitEnd;
+
+  // 上月填位
+  for (let i = 0; i < firstDow; i++) {
+    const el = document.createElement('div');
+    el.className = 'cd other';
+    const pd = new Date(calYear, calMon, -(firstDow - i - 1));
+    el.textContent = pd.getDate();
+    grid.appendChild(el);
+  }
+
+  // 当月日期
+  for (let day = 1; day <= lastDay; day++) {
+    const d   = new Date(calYear, calMon, day);
+    const t   = d2t(d);
+    const el  = document.createElement('div');
+    el.className = 'cd';
+    el.textContent = day;
+
+    if (t > todayT) { el.classList.add('future'); grid.appendChild(el); continue; }
+    if (t === todayT) el.classList.add('today');
+
+    // 选中/区间高亮
+    if (single && t === pickA) {
+      el.classList.add('s-single');
+    } else if (lo && hi) {
+      const isHover = waitEnd && hoverT;
+      if (t === lo)        el.classList.add(isHover ? 's-single' : 's-start');
+      else if (t === hi)   el.classList.add(isHover ? 'h-end'    : 's-end');
+      else if (t > lo && t < hi) el.classList.add(isHover ? 'h-mid' : 's-mid');
+    }
+
+    // 事件直接绑在元素上，data-t 传时间戳
+    el.dataset.t = t;
+    el.addEventListener('mouseenter', onDayHover);
+    el.addEventListener('click',      onDayClick);
+    grid.appendChild(el);
+  }
+
+  // 下月填位
+  const total = firstDow + lastDay;
+  const fill  = total % 7 === 0 ? 0 : 7 - (total % 7);
+  for (let i = 1; i <= fill; i++) {
+    const el = document.createElement('div');
+    el.className = 'cd other';
+    el.textContent = i;
+    grid.appendChild(el);
+  }
+}
+
+function onDayHover(e) {
+  if (!waitEnd) return;
+  const t = +e.currentTarget.dataset.t;
+  if (t === hoverT) return;
+  hoverT = t;
+  renderCal();
+}
+
+function onDayClick(e) {
+  const t = +e.currentTarget.dataset.t;
+  if (!waitEnd) {
+    // 第一次点击：选起点
+    pickA   = t;
+    pickB   = null;
+    hoverT  = null;
+    waitEnd = true;
+    document.getElementById('cal-hint').textContent = '再次点击选择结束日期';
+    renderCal();
+  } else {
+    // 第二次点击：选终点
+    if (t === pickA) {
+      pickB = null;  // 单日
+    } else {
+      pickB = t;
+    }
+    hoverT  = null;
+    waitEnd = false;
+    document.getElementById('cal-hint').textContent = '点击选择日期';
+    renderCal();
+    applySelection();
+    closeCal();
+  }
+}
+
+// 鼠标离开日历格区域时清除 hover
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('cal-grid').addEventListener('mouseleave', () => {
+    if (!waitEnd) return;
+    hoverT = null;
+    renderCal();
+  });
+});
+
+function getConfiguredBaselineText() {
+  return MONITOR_RULE_CONFIG.baselineConfig?.compareText || '配置基线（近30天）';
+}
+function getConfiguredBaselineLabel(mode='30d') {
+  if (mode === 'custom') return '配置基线：自定义区间';
+  const cfg = MONITOR_RULE_CONFIG.baselineConfig;
+  if (mode === 'snapshot') return cfg?.options?.snapshot?.label || '上线快照';
+  return cfg?.label || '配置基线：近30天';
+}
+function updateConfiguredBaselineLabels() {
+  document.querySelectorAll('[data-baseline-label]').forEach(el => { el.textContent = getConfiguredBaselineLabel('30d'); });
+  const dateInfo = document.getElementById('date-info');
+  if (dateInfo) dateInfo.innerHTML = `对比基准：<b>${getConfiguredBaselineText()}</b>`;
+}
+function collapseAlertDimensionForDisplay(dim, coverageRatio=1, combinationCount=12, collapseBy='app') {
+  const cfg = MONITOR_RULE_CONFIG.dimensionAggregation || {};
+  if (!cfg.enabled) return dim;
+  const shouldCollapse = coverageRatio >= (cfg.coverageThreshold || 0.95) && combinationCount >= (cfg.minCombinationCount || 1);
+  const canCollapse = (cfg.collapseDimensions || []).includes(collapseBy);
+  if (!shouldCollapse || !canCollapse) return dim;
+  return {
+    ...dim,
+    aggregation: 'dimension-collapse',
+    aggregationDimension: collapseBy,
+    displayTags: [cfg.labels?.[collapseBy] || `ALL ${collapseBy}`],
+    collapsed: true
+  };
+}
+function getAggregationDisplayTags(dims) {
+  const cfg = MONITOR_RULE_CONFIG.dimensionAggregation || {};
+  if (dims?.aggregation === 'dimension-collapse' && dims?.aggregationDimension) {
+    return [cfg.labels?.[dims.aggregationDimension] || `ALL ${dims.aggregationDimension}`];
+  }
+  return null;
+}
+
+function applySelection() {
+  const a = t2d(pickA);
+  const b = pickB ? t2d(pickB) : null;
+  const lo = b ? (pickA <= pickB ? a : b) : a;
+  const hi = b ? (pickA <= pickB ? b : a) : a;
+  const isSingle = !b;
+  const days = isSingle ? 1 : Math.round((hi - lo) / 864e5) + 1;
+
+  document.getElementById('range-text').textContent = isSingle ? fmt(lo) : `${fmt(lo)}  ~  ${fmt(hi)}`;
+  const badge = document.getElementById('mode-badge');
+  badge.textContent  = isSingle ? '单日' : `${days} 天`;
+  badge.className    = `mode-badge ${isSingle ? 'single' : 'range'}`;
+
+  const info = document.getElementById('date-info');
+  info.innerHTML = isSingle
+    ? `对比基准：<b>${getConfiguredBaselineText()}</b>`
+    : `共 <b>${days} 天</b>，展示指标趋势`;
+
+  setViewMode(isSingle ? 'single' : 'multi', days);
+}
+
+// 打开 / 关闭
+function openCal() {
+  waitEnd = false; hoverT = null;
+  document.getElementById('cal-hint').textContent = '点击选择日期';
+  renderCal();
+  document.getElementById('cal-popup').classList.add('open');
+}
+function closeCal() {
+  document.getElementById('cal-popup').classList.remove('open');
+  waitEnd = false; hoverT = null;
+}
+
+document.getElementById('cal-trigger').addEventListener('click', e => {
+  e.stopPropagation();
+  document.getElementById('cal-popup').classList.contains('open') ? closeCal() : openCal();
+});
+// 点 popup 内部不关闭
+document.getElementById('cal-popup').addEventListener('click', e => e.stopPropagation());
+// 点外部关闭
+document.addEventListener('click', () => {
+  if (document.getElementById('cal-popup').classList.contains('open')) closeCal();
+});
+
+document.getElementById('btn-prev').addEventListener('click', e => {
+  e.stopPropagation();
+  calMon--; if (calMon < 0) { calMon = 11; calYear--; } renderCal();
+});
+document.getElementById('btn-next').addEventListener('click', e => {
+  e.stopPropagation();
+  calMon++; if (calMon > 11) { calMon = 0; calYear++; } renderCal();
+});
+document.getElementById('btn-clr').addEventListener('click', e => {
+  e.stopPropagation();
+  pickA = d2t(TODAY); pickB = null; hoverT = null; waitEnd = false;
+  renderCal(); applySelection(); closeCal();
+});
+
+/* 查询页日期区间日历：首次点击开始日期，第二次点击结束日期 */
+let qCalYear=2026, qCalMon=3;
+let qPickA=d2t(TODAY), qPickB=null, qHoverT=null, qWaitEnd=false;
+function qRenderCal(){
+  const month=document.getElementById('q-cal-month'), grid=document.getElementById('q-cal-grid');
+  if(!month||!grid) return;
+  month.textContent=`${qCalYear} 年 ${MONTH_NAMES[qCalMon]}`;
+  grid.innerHTML='';
+  const firstDow=new Date(qCalYear,qCalMon,1).getDay();
+  const lastDay=new Date(qCalYear,qCalMon+1,0).getDate();
+  let lo=qPickA, hi=qPickB;
+  if(qWaitEnd&&qHoverT){lo=Math.min(qPickA,qHoverT);hi=Math.max(qPickA,qHoverT);} else if(qPickA&&qPickB){lo=Math.min(qPickA,qPickB);hi=Math.max(qPickA,qPickB);}
+  const single=qPickA&&!qPickB&&!qWaitEnd;
+  for(let i=0;i<firstDow;i++){const el=document.createElement('div');el.className='cd other';el.textContent=new Date(qCalYear,qCalMon,-(firstDow-i-1)).getDate();grid.appendChild(el);}
+  for(let day=1;day<=lastDay;day++){
+    const d=new Date(qCalYear,qCalMon,day), t=d2t(d), el=document.createElement('div');
+    el.className='cd';el.textContent=day;
+    if(t>todayT){el.classList.add('future');grid.appendChild(el);continue;}
+    if(t===todayT)el.classList.add('today');
+    if(single&&t===qPickA)el.classList.add('s-single');
+    else if(lo&&hi){const isHover=qWaitEnd&&qHoverT;if(t===lo)el.classList.add(isHover?'s-single':'s-start');else if(t===hi)el.classList.add(isHover?'h-end':'s-end');else if(t>lo&&t<hi)el.classList.add(isHover?'h-mid':'s-mid');}
+    el.dataset.t=t;
+    el.addEventListener('mouseenter',e=>{if(!qWaitEnd)return;qHoverT=+e.currentTarget.dataset.t;qRenderCal();});
+    el.addEventListener('click',qOnDayClick);
+    grid.appendChild(el);
+  }
+  const total=firstDow+lastDay, fill=total%7===0?0:7-(total%7);
+  for(let i=1;i<=fill;i++){const el=document.createElement('div');el.className='cd other';el.textContent=i;grid.appendChild(el);}
+}
+function qOnDayClick(e){
+  const t=+e.currentTarget.dataset.t;
+  if(!qWaitEnd){qPickA=t;qPickB=null;qHoverT=null;qWaitEnd=true;setEl('q-cal-hint','再次点击选择结束日期');qRenderCal();}
+  else{qPickB=t===qPickA?null:t;qHoverT=null;qWaitEnd=false;setEl('q-cal-hint','点击选择开始日期');qApplySelection();qCloseCal();}
+}
+function qApplySelection(){
+  const a=t2d(qPickA), b=qPickB?t2d(qPickB):null;
+  const lo=b?(qPickA<=qPickB?a:b):a, hi=b?(qPickA<=qPickB?b:a):a;
+  const isSingle=!b, days=isSingle?1:Math.round((hi-lo)/864e5)+1;
+  setEl('q-range-text',isSingle?fmt(lo):`${fmt(lo)}  ~  ${fmt(hi)}`);
+  const badge=document.getElementById('q-mode-badge');
+  if(badge){badge.textContent=isSingle?'单日':`${days} 天`;badge.className=`mode-badge ${isSingle?'single':'range'}`;}
+  const s=document.getElementById('q-date-start'), e=document.getElementById('q-date-end');
+  if(s)s.value=fmt(lo); if(e)e.value=fmt(hi);
+  if(typeof onQDimChange==='function') onQDimChange();
+}
+function qOpenCal(){qWaitEnd=false;qHoverT=null;setEl('q-cal-hint','点击选择开始日期');qRenderCal();document.getElementById('q-cal-popup')?.classList.add('open');}
+function qCloseCal(){document.getElementById('q-cal-popup')?.classList.remove('open');qWaitEnd=false;qHoverT=null;}
+(function initQCalendar(){
+  const trigger=document.getElementById('q-cal-trigger'), popup=document.getElementById('q-cal-popup'), grid=document.getElementById('q-cal-grid');
+  if(!trigger||!popup)return;
+  trigger.addEventListener('click',e=>{e.stopPropagation();popup.classList.contains('open')?qCloseCal():qOpenCal();});
+  popup.addEventListener('click',e=>e.stopPropagation());
+  document.addEventListener('click',()=>{if(popup.classList.contains('open'))qCloseCal();});
+  document.getElementById('q-btn-prev')?.addEventListener('click',e=>{e.stopPropagation();qCalMon--;if(qCalMon<0){qCalMon=11;qCalYear--;}qRenderCal();});
+  document.getElementById('q-btn-next')?.addEventListener('click',e=>{e.stopPropagation();qCalMon++;if(qCalMon>11){qCalMon=0;qCalYear++;}qRenderCal();});
+  document.getElementById('q-btn-clr')?.addEventListener('click',e=>{e.stopPropagation();qPickA=d2t(TODAY);qPickB=null;qHoverT=null;qWaitEnd=false;qRenderCal();qApplySelection();qCloseCal();});
+  grid?.addEventListener('mouseleave',()=>{if(!qWaitEnd)return;qHoverT=null;qRenderCal();});
+
+})();
+
+/* 查询页自定义基线区间日历 */
+let qbCalYear=2026, qbCalMon=2;
+let qbPickA=d2t(new Date(2026,2,1)), qbPickB=d2t(new Date(2026,2,31)), qbHoverT=null, qbWaitEnd=false;
+function qbRenderCal(){
+  const month=document.getElementById('q-base-cal-month'), grid=document.getElementById('q-base-cal-grid');
+  if(!month||!grid) return;
+  month.textContent=`${qbCalYear} 年 ${MONTH_NAMES[qbCalMon]}`;
+  grid.innerHTML='';
+  const firstDow=new Date(qbCalYear,qbCalMon,1).getDay();
+  const lastDay=new Date(qbCalYear,qbCalMon+1,0).getDate();
+  let lo=qbPickA, hi=qbPickB;
+  if(qbWaitEnd&&qbHoverT){lo=Math.min(qbPickA,qbHoverT);hi=Math.max(qbPickA,qbHoverT);} else if(qbPickA&&qbPickB){lo=Math.min(qbPickA,qbPickB);hi=Math.max(qbPickA,qbPickB);}
+  const single=qbPickA&&!qbPickB&&!qbWaitEnd;
+  for(let i=0;i<firstDow;i++){const el=document.createElement('div');el.className='cd other';el.textContent=new Date(qbCalYear,qbCalMon,-(firstDow-i-1)).getDate();grid.appendChild(el);}
+  for(let day=1;day<=lastDay;day++){
+    const d=new Date(qbCalYear,qbCalMon,day), t=d2t(d), el=document.createElement('div');
+    el.className='cd';el.textContent=day;
+    if(t>todayT){el.classList.add('future');grid.appendChild(el);continue;}
+    if(t===todayT)el.classList.add('today');
+    if(single&&t===qbPickA)el.classList.add('s-single');
+    else if(lo&&hi){const isHover=qbWaitEnd&&qbHoverT;if(t===lo)el.classList.add(isHover?'s-single':'s-start');else if(t===hi)el.classList.add(isHover?'h-end':'s-end');else if(t>lo&&t<hi)el.classList.add(isHover?'h-mid':'s-mid');}
+    el.dataset.t=t;
+    el.addEventListener('mouseenter',e=>{if(!qbWaitEnd)return;qbHoverT=+e.currentTarget.dataset.t;qbRenderCal();});
+    el.addEventListener('click',qbOnDayClick);
+    grid.appendChild(el);
+  }
+  const total=firstDow+lastDay, fill=total%7===0?0:7-(total%7);
+  for(let i=1;i<=fill;i++){const el=document.createElement('div');el.className='cd other';el.textContent=i;grid.appendChild(el);}
+}
+function qbOnDayClick(e){
+  const t=+e.currentTarget.dataset.t;
+  if(!qbWaitEnd){qbPickA=t;qbPickB=null;qbHoverT=null;qbWaitEnd=true;setEl('q-base-cal-hint','再次点击选择结束日期');qbRenderCal();}
+  else{qbPickB=t===qbPickA?null:t;qbHoverT=null;qbWaitEnd=false;setEl('q-base-cal-hint','点击选择开始日期');qbApplySelection();qbCloseCal();}
+}
+function qbApplySelection(){
+  const a=t2d(qbPickA), b=qbPickB?t2d(qbPickB):null;
+  const lo=b?(qbPickA<=qbPickB?a:b):a, hi=b?(qbPickA<=qbPickB?b:a):a;
+  const isSingle=!b, days=isSingle?1:Math.round((hi-lo)/864e5)+1;
+  setEl('q-base-range-text',isSingle?fmt(lo):`${fmt(lo)}  ~  ${fmt(hi)}`);
+  const badge=document.getElementById('q-base-mode-badge');
+  if(badge){badge.textContent=isSingle?'单日':`${days} 天`;badge.className=`mode-badge ${isSingle?'single':'range'}`;}
+  const s=document.getElementById('q-base-start'), e=document.getElementById('q-base-end');
+  if(s)s.value=fmt(lo); if(e)e.value=fmt(hi);
+  if(typeof onQDimChange==='function') onQDimChange();
+}
+function qbOpenCal(){qbWaitEnd=false;qbHoverT=null;setEl('q-base-cal-hint','点击选择开始日期');qbRenderCal();document.getElementById('q-base-cal-popup')?.classList.add('open');}
+function qbCloseCal(){document.getElementById('q-base-cal-popup')?.classList.remove('open');qbWaitEnd=false;qbHoverT=null;}
+(function initQBaseCalendar(){
+  const trigger=document.getElementById('q-base-cal-trigger'), popup=document.getElementById('q-base-cal-popup'), grid=document.getElementById('q-base-cal-grid');
+  if(!trigger||!popup)return;
+  trigger.addEventListener('click',e=>{e.stopPropagation();popup.classList.contains('open')?qbCloseCal():qbOpenCal();});
+  popup.addEventListener('click',e=>e.stopPropagation());
+  document.addEventListener('click',()=>{if(popup.classList.contains('open'))qbCloseCal();});
+  document.getElementById('q-base-btn-prev')?.addEventListener('click',e=>{e.stopPropagation();qbCalMon--;if(qbCalMon<0){qbCalMon=11;qbCalYear--;}qbRenderCal();});
+  document.getElementById('q-base-btn-next')?.addEventListener('click',e=>{e.stopPropagation();qbCalMon++;if(qbCalMon>11){qbCalMon=0;qbCalYear++;}qbRenderCal();});
+  document.getElementById('q-base-btn-clr')?.addEventListener('click',e=>{e.stopPropagation();qbPickA=d2t(new Date(2026,2,1));qbPickB=d2t(new Date(2026,2,31));qbHoverT=null;qbWaitEnd=false;qbRenderCal();qbApplySelection();qbCloseCal();});
+  grid?.addEventListener('mouseleave',()=>{if(!qbWaitEnd)return;qbHoverT=null;qbRenderCal();});
+})();
+
+/* ══════ 视图切换 ══════ */
+function setViewMode(mode, days) {
+  const isSingle = mode === 'single';
+  [['feat-single','feat-multi'],['rule-single','rule-multi'],['model-single','model-multi']].forEach(([a,b]) => {
+    const ea=document.getElementById(a), eb=document.getElementById(b);
+    if(ea) ea.style.display = isSingle ? 'block' : 'none';
+    if(eb) eb.style.display = isSingle ? 'none'  : 'block';
+  });
+  if (!isSingle) lazyTrend(days);
+}
+
+/* ══════ 左侧选中 ══════ */
+function clearActive() {
+  document.querySelectorAll('.tg-sub,.tg-item').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.dtag').forEach(t => t.classList.remove('hl'));
+}
+function selectSub(el, type, dims) {
+  clearActive(); el.classList.add('active');
+  el.querySelectorAll('.dtag').forEach(t => t.classList.add('hl'));
+  showPanel(type); fillDims(type, dims);
+  if (type === 'feature') refreshFeat();
+  else if (type === 'rule') refreshRule();
+}
+
+function selectNormal(el, type, dims) {
+  clearActive(); el.classList.add('active');
+  showPanel(type);
+  if (type === 'feature') {
+    ['sel-app','sel-ch','sel-user'].forEach(id => {
+      const s = document.getElementById(id); if (s) { s.selectedIndex = 0; s.className = 'sel'; }
+    });
+  }
+  if (type === 'rule') {
+    fillDims('rule', { app:'ALL', ch:'ALL', user: (dims&&dims.scope&&dims.scope!=='ALL') ? dims.scope : 'ALL', lv:'none', scope: dims&&dims.scope ? dims.scope : 'ALL' });
+  }
+}
+function showPanel(type) {
+  ['feature','rule','model'].forEach(t => {
+    document.getElementById('detail-'+t).style.display = t === type ? 'flex' : 'none';
+  });
+  lucide.createIcons();
+}
+function fillDims(type, dims) {
+  const setV = (id, v) => {
+    const s = document.getElementById(id); if (!s) return;
+    for (let i=0;i<s.options.length;i++) if (s.options[i].value===v||s.options[i].text===v){s.selectedIndex=i;break;}
+  };
+  const isAlert = dims.lv === 'red' || dims.lv === 'yellow';
+
+  if (type === 'feature') {
+    setV('sel-app', dims.app); setV('sel-ch', dims.ch); setV('sel-user', dims.user);
+    ['sel-app','sel-ch','sel-user'].forEach(id => {
+      const s = document.getElementById(id); if (s) s.className = isAlert ? 'sel hl' : 'sel';
+    });
+    const aggTags = getAggregationDisplayTags(dims);
+    const featAppEl = document.getElementById('feat-ctx-app');
+    const featChEl = document.getElementById('feat-ctx-ch');
+    const featUserEl = document.getElementById('feat-ctx-user');
+    if (aggTags) {
+      if (featAppEl) { featAppEl.textContent = aggTags[0]; featAppEl.style.display = 'inline-flex'; }
+      if (featChEl) featChEl.style.display = 'none';
+      if (featUserEl) featUserEl.style.display = 'none';
+    } else {
+      if (featAppEl) { featAppEl.textContent = dims.app==='ALL' ? 'ALL App' : `App ${dims.app}`; featAppEl.style.display = 'inline-flex'; }
+      if (featChEl) { featChEl.textContent = dims.ch==='ALL' ? 'ALL 渠道' : dims.ch; featChEl.style.display = 'inline-flex'; }
+      if (featUserEl) { featUserEl.textContent = dims.user || 'ALL 客群'; featUserEl.style.display = 'inline-flex'; }
+    }
+    const psiEl = document.getElementById('feat-psi');
+    if (psiEl && dims.psi) { psiEl.textContent = dims.psi; psiEl.className = 'sum-val ' + (dims.lv==='red'?'red':'yellow'); }
+    const b = document.getElementById('feat-badge');
+    if (b) { b.textContent = dims.lv==='red'?'🔴 P0 异常':'🟡 P1 警告'; b.className = 'badge '+(dims.lv==='red'?'b-red':'b-yellow'); }
+  }
+
+  if (type === 'model') {
+    setEl('model-ctx-app', dims.app==='ALL' ? 'ALL App' : `App ${dims.app}`);
+    setEl('model-ctx-ch', dims.ch==='ALL' ? 'ALL 渠道' : dims.ch);
+  }
+
+  if (type === 'rule') {
+    const scope = dims.scope || 'ALL';
+    const locked = scope !== 'ALL';
+
+    // App / 渠道：自由筛选
+    setV('rule-sel-app', dims.app || 'ALL');
+    setV('rule-sel-ch',  dims.ch  || 'ALL');
+    ['rule-sel-app','rule-sel-ch'].forEach(id => {
+      const s = document.getElementById(id); if (s) s.className = isAlert ? 'sel hl' : 'sel';
+    });
+
+    // 客群：根据 scope 决定是否锁定
+    const userSel = document.getElementById('rule-sel-user');
+    if (userSel) {
+      setV('rule-sel-user', locked ? scope : (dims.user || 'ALL'));
+      userSel.disabled = locked;
+      userSel.className = locked ? 'sel' : (isAlert ? 'sel hl' : 'sel');
+      userSel.style.opacity = locked ? '0.55' : '1';
+      userSel.style.cursor  = locked ? 'not-allowed' : 'pointer';
+    }
+
+    // 锁定提示
+    const tip = document.getElementById('rule-scope-tip');
+    if (tip) tip.style.display = 'none';
+
+    setEl('rule-ctx-app', (dims.app||'ALL')==='ALL' ? 'ALL App' : `App ${dims.app}`);
+    setEl('rule-ctx-ch', (dims.ch||'ALL')==='ALL' ? 'ALL 渠道' : dims.ch);
+    setEl('rule-ctx-user', locked ? scope : (dims.user || 'ALL'));
+
+    // scope badge
+    const sb = document.getElementById('rule-scope-badge');
+    if (sb) sb.textContent = locked ? `规则 · ${scope}锁定` : '规则';
+
+    // 状态徽章
+    const rb = document.getElementById('rule-badge');
+    if (rb) { rb.textContent = dims.lv==='red'?'🔴 P0 异常':'🟡 P1 警告'; rb.className = 'badge '+(dims.lv==='red'?'b-red':'b-yellow'); }
+  }
+}
+function setTypeTab(el) {
+  document.querySelectorAll('.type-tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  applyAlertFilters();
+}
+function applyAlertFilters() {
+  var active = document.querySelector('.type-tab.active');
+  var filter = active ? (active.getAttribute('data-filter') || 'all') : 'all';
+  var severity = document.getElementById('alert-severity')?.value || 'all';
+  var list = document.querySelector('.target-list'); if(!list) return;
+  list.querySelectorAll('.tg-group, .tg-item').forEach(function(node) {
+    var typeOk = filter === 'all' || node.getAttribute('data-type') === filter;
+    var sevOk = severity === 'all' || node.getAttribute('data-severity') === severity;
+    node.style.display = (typeOk && sevOk) ? '' : 'none';
+  });
+  list.querySelectorAll('.tg-label').forEach(function(label) {
+    var labelLv = label.getAttribute('data-lv');
+    var sib = label.nextElementSibling, hasVis = false;
+    while (sib && !sib.classList.contains('tg-label')) {
+      if (sib.style.display !== 'none' && (sib.classList.contains('tg-group') || sib.classList.contains('tg-item'))) { hasVis = true; break; }
+      sib = sib.nextElementSibling;
+    }
+    label.style.display = hasVis && (severity==='all' || labelLv===severity) ? '' : 'none';
+  });
+}
+document.querySelectorAll('.seg-tabs').forEach(g => {
+  g.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
+    g.querySelectorAll('.seg-tab').forEach(x => x.classList.remove('active')); b.classList.add('active');
+  }));
+});
+document.querySelectorAll('.top-nav-item').forEach(el => el.addEventListener('click', () => {
+  document.querySelectorAll('.top-nav-item').forEach(x => x.classList.remove('active')); el.classList.add('active');
+}));
+
+/* ══════ 图表 ══════ */
+const gc='#e2e6f0',tc='#9ca3af';
+const base={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#ffffff',titleColor:'#1a1d2e',bodyColor:'#5a6280',borderColor:'#d0d6ea',borderWidth:1}},scales:{x:{grid:{color:gc},ticks:{color:tc,font:{size:11}}},y:{grid:{color:gc},ticks:{color:tc,font:{size:11}}}}};
+const baseL={...base,plugins:{...base.plugins,legend:{display:true,labels:{color:tc,font:{size:11},boxWidth:10}}}};
+const charts={};
+function mk(id,cfg){if(!document.getElementById(id)||charts[id])return;charts[id]=new Chart(document.getElementById(id),cfg);}
+const bins=['460','490','515','535','550','562','572','582','591','600','609','618','628','640','654','668','685','705','730','760'];
+const td=[1.2,2.1,3.8,5.2,6.8,7.4,8.1,8.6,8.2,7.9,7.1,6.5,5.8,5.0,4.2,3.5,2.8,2.1,1.5,1.1];
+const bd=[0.5,0.8,1.5,2.8,4.5,5.8,7.2,7.8,8.1,8.4,8.2,7.9,7.2,6.5,5.6,4.8,3.9,3.1,2.3,1.6];
+window.addEventListener('load',()=>{
+  mk('c-dist',{type:'bar',data:{labels:bins,datasets:[{label:'基线',data:bd,backgroundColor:'rgba(180,190,210,.55)',barPercentage:1,categoryPercentage:1},{label:'今日',data:td,backgroundColor:'rgba(59,111,240,.75)',barPercentage:1,categoryPercentage:1}]},options:{...base,scales:{x:{...base.scales.x,ticks:{color:tc,font:{size:10},maxRotation:45}},y:base.scales.y}}});
+  mk('c-rule-bar',{type:'bar',data:{labels:['未命中','命中'],datasets:[{label:'基线',data:[93.9,6.1],backgroundColor:'rgba(180,190,210,.55)'},{label:'今日',data:[75.7,24.3],backgroundColor:['rgba(5,150,105,.6)','rgba(224,92,110,.75)']}]},options:{...baseL,indexAxis:'y'}});
+  mk('c-rule-seg',{type:'bar',data:{labels:['G1','G2','G3','G4'],datasets:[{label:'基线',data:[6.1,8.2,4.1,9.5],backgroundColor:'rgba(180,190,210,.55)'},{label:'今日',data:[24.3,38.5,15.2,41.0],backgroundColor:'rgba(59,111,240,.7)'}]},options:baseL});
+  mk('c-model-dist',{type:'bar',data:{labels:['Q1','Q2','Q3','Q4','Q5'],datasets:[{label:'基线',data:[8,28,38,18,8],backgroundColor:'rgba(180,190,210,.55)'},{label:'今日',data:[14,38,30,13,5],backgroundColor:'rgba(59,111,240,.75)'}]},options:baseL});
+});
+function genDays(n){const a=[];for(let i=n-1;i>=0;i--){const d=new Date(TODAY);d.setDate(d.getDate()-i);a.push(`${d.getMonth()+1}/${String(d.getDate()).padStart(2,'0')}`);}return a;}
+function getTrendInterval(scope){
+  const v = Number(selVal(`q-${scope}-trend-interval`, 1));
+  return [1,7,14].includes(v) ? v : 1;
+}
+function getTrendLabels(interval){
+  if(interval===1) return genDays(30);
+  const labels=[];
+  for(let i=4;i>=0;i--){
+    const end=new Date(TODAY); end.setDate(end.getDate()-i*interval);
+    const start=new Date(end); start.setDate(end.getDate()-interval+1);
+    labels.push(`${start.getMonth()+1}/${String(start.getDate()).padStart(2,'0')}-${end.getMonth()+1}/${String(end.getDate()).padStart(2,'0')}`);
+  }
+  return labels;
+}
+function getTrendPointCount(interval){ return interval===1 ? 30 : 5; }
+function rnd(n,v,noise,drift){return Array.from({length:n},(_,i)=>+(v+drift*i+(Math.random()-.4)*noise).toFixed(1));}
+function lazyTrend(days){
+  const lbs=genDays(days);
+  const warnPsi = MONITOR_RULE_CONFIG.feature.metrics.psi.thresholds.warning;
+  const criticalPsi = MONITOR_RULE_CONFIG.feature.metrics.psi.thresholds.critical;
+  const psiTrend = Array.from({length:days},(_,i)=>+(0.08 + 0.22*(i/(days-1)) + (Math.random()-.5)*0.012).toFixed(3));
+  if(!charts['c-feat-trend'])mk('c-feat-trend',{type:'line',data:{labels:lbs,datasets:[{label:'PSI',data:psiTrend,borderColor:'#3b6ff0',borderWidth:2,pointRadius:2,tension:0.3,fill:false},{label:'P1阈值',data:Array(days).fill(warnPsi),borderColor:'rgba(217,119,6,.65)',borderWidth:1,pointRadius:0,fill:false,borderDash:[4,3]},{label:'P0阈值',data:Array(days).fill(criticalPsi),borderColor:'rgba(224,92,110,.65)',borderWidth:1,pointRadius:0,fill:false,borderDash:[6,4]}]},options:{...baseL,scales:{x:base.scales.x,y:{...base.scales.y,title:{display:true,text:'PSI',color:tc,font:{size:11}}}}}});
+  else{const c=charts['c-feat-trend'];c.data.labels=lbs;c.data.datasets[0].data=psiTrend;c.data.datasets[1].data=Array(days).fill(warnPsi);c.data.datasets[2].data=Array(days).fill(criticalPsi);c.update();}
+  document.getElementById('feat-trend-title').textContent=`PSI 趋势（近${days}天）`;
+  const rV=rnd(days,6,1,0).map((v,i)=>i>days-5?+(v+(i-(days-5))*2.4).toFixed(1):v);
+  if(!charts['c-rule-trend'])mk('c-rule-trend',{type:'line',data:{labels:lbs,datasets:[{label:'命中率',data:rV,borderColor:'#e05c6e',borderWidth:2,pointRadius:2,tension:0.3,fill:false},{label:'基线',data:Array(days).fill(6.1),borderColor:'rgba(160,172,200,.5)',borderWidth:1,pointRadius:0,fill:false,borderDash:[6,4]}]},options:{...baseL,scales:{x:base.scales.x,y:{...base.scales.y,title:{display:true,text:'命中率 %',color:tc,font:{size:11}}}}}});
+  else{const c=charts['c-rule-trend'];c.data.labels=lbs;c.data.datasets[0].data=rV;c.data.datasets[1].data=Array(days).fill(6.1);c.update();}
+  const rtt=document.getElementById('rule-trend-title'); if(rtt) rtt.textContent=`命中率趋势（近${days}天）`;
+  const moV=rnd(days,430,5,-.6);
+  if(!charts['c-model-trend'])mk('c-model-trend',{type:'line',data:{labels:lbs,datasets:[{label:'均值',data:moV,borderColor:'#d97706',borderWidth:2,pointRadius:2,tension:0.3,fill:false}]},options:base});
+  else{const c=charts['c-model-trend'];c.data.labels=lbs;c.data.datasets[0].data=moV;c.update();}
+  document.getElementById('model-trend-title').textContent=`均值趋势（近${days}天）`;
+}
+
+const TREND_METRIC_META = {
+  feature: {
+    missingRate: { label:'缺失率', unit:'%', cfgMetric:'missingRate', toChart:v=>parseFloat(String(v).replace('%','')), thresholdScale:100, base:0.3, noise:0.18, decimals:2 },
+    psi: { label:'PSI', unit:'', cfgMetric:'psi', toChart:v=>Number(v), thresholdScale:1, base:0.06, noise:0.012, decimals:3 },
+    vif: { label:'VIF', unit:'', cfgMetric:'vif', toChart:v=>Number(v), thresholdScale:1, base:1.5, noise:0.08, decimals:2 }
+  },
+  rule: {
+    hitRate: { label:'命中率', unit:'%', toChart:v=>Number(v), baseKey:'base', noise:0.8, decimals:1 },
+    hitCount: { label:'命中笔数', unit:'笔', toChart:v=>Number(v), baseKey:'cnt', noise:12, decimals:0 }
+  },
+  model: {
+    auc: { label:'AUC', unit:'', cfgMetric:'auc', toChart:v=>Number(v), thresholdScale:1, base:0.768, noise:0.006, decimals:3 },
+    ks: { label:'KS', unit:'', cfgMetric:'ks', toChart:v=>Number(v), thresholdScale:1, base:0.341, noise:0.006, decimals:3 },
+    lift: { label:'Lift', unit:'', cfgMetric:'lift', toChart:v=>Number(v), thresholdScale:1, base:2.70, noise:0.04, decimals:2 },
+    psi: { label:'PSI', unit:'', cfgMetric:'psi', toChart:v=>Number(v), thresholdScale:1, base:0.08, noise:0.012, decimals:3 },
+    mean: { label:'均值 μ', unit:'', cfgMetric:'mean', toChart:v=>Number(v), thresholdScale:1, base:430, noise:6, decimals:0 },
+    std: { label:'标准差 σ', unit:'', cfgMetric:'std', toChart:v=>Number(v), thresholdScale:1, base:82, noise:3, decimals:0 },
+    skew: { label:'Skew', unit:'', cfgMetric:'skew', toChart:v=>Number(v), thresholdScale:1, base:-0.18, noise:0.04, decimals:2 }
+  }
+};
+function selVal(id, fallback){ const el=document.getElementById(id); return el ? el.value : fallback; }
+function makeTrendValues(target, meta, level='yellow', points=30){
+  const days=points;
+  const startBase = meta.base !== undefined ? Number(meta.base) : Number(target || 0);
+  const start = level==='red' ? startBase : (startBase*0.92 + Number(target||0)*0.08);
+  return Array.from({length:days},(_,i)=>{
+    const t = start + (Number(target)-start)*(i/(days-1)) + (Math.random()-.5)*(meta.noise||0);
+    return +t.toFixed(meta.decimals ?? 2);
+  });
+}
+function thresholdDatasets(type, metric, meta, days){
+  const cfg = metric && meta.cfgMetric ? getMetricConfig(type, meta.cfgMetric) : {};
+  if(!cfg || cfg.direction==='none') return [];
+  const scale = meta.thresholdScale || 1;
+  const ds=[];
+  if(cfg.warning !== null && cfg.warning !== undefined) ds.push({label:'P1阈值',data:Array(days).fill(+(cfg.warning*scale).toFixed(meta.decimals ?? 2)),borderColor:'rgba(217,119,6,.65)',borderWidth:1,pointRadius:0,borderDash:[4,3],fill:false});
+  if(cfg.critical !== null && cfg.critical !== undefined) ds.push({label:'P0阈值',data:Array(days).fill(+(cfg.critical*scale).toFixed(meta.decimals ?? 2)),borderColor:'rgba(224,92,110,.65)',borderWidth:1,pointRadius:0,borderDash:[6,4],fill:false});
+  return ds;
+}
+function renderMetricTrend(chartId, type, metric, current, level='yellow', interval=1){
+  const meta = TREND_METRIC_META[type]?.[metric] || TREND_METRIC_META.feature.psi;
+  interval = [1,7,14].includes(Number(interval)) ? Number(interval) : 1;
+  const points=getTrendPointCount(interval), lbs=getTrendLabels(interval);
+  const target = meta.toChart ? meta.toChart(current) : Number(current);
+  const vals = makeTrendValues(target, meta, level, points);
+  const datasets=[{label:meta.label,data:vals,borderColor:'#3b6ff0',borderWidth:2,pointRadius:1,tension:.3,fill:false}, ...thresholdDatasets(type, metric, meta, points)];
+  if(charts[chartId]){ charts[chartId].destroy(); delete charts[chartId]; }
+  mk(chartId,{type:'line',data:{labels:lbs,datasets},options:{...baseL,scales:{x:{...base.scales.x,title:{display:true,text:interval===1?'近30天（按日）':`近5期（每${interval}天）`,color:tc,font:{size:11}}},y:{...base.scales.y,title:{display:true,text:meta.unit ? meta.label+'（'+meta.unit+'）' : meta.label,color:tc,font:{size:11}}}}}});
+}
+function refreshAlertFeatureTrend(){
+  const metric=selVal('feat-trend-metric','psi');
+  const val = metric==='missingRate' ? (document.getElementById('feat-miss-val')?.textContent || '0.8%') : metric==='vif' ? (document.getElementById('feat-vif-val')?.textContent || '2.1') : (document.getElementById('feat-psi')?.textContent || '0.31');
+  renderMetricTrend('c-hist-feat','feature',metric,val,'red');
+}
+function refreshAlertModelTrend(){
+  const metric=selVal('model-trend-metric','auc');
+  const idMap={auc:'model-auc',ks:'model-ks',lift:'model-lift',psi:'model-psi',mean:'model-mean',std:'model-std',skew:'model-skew'};
+  renderMetricTrend('c-model-trend','model',metric,document.getElementById(idMap[metric])?.textContent || 0,'yellow');
+}
+
+const hi={};
+function toggleExp(hd,key){
+  const body=hd.nextElementSibling,chev=hd.querySelector('.exp-chevron');
+  body.classList.toggle('open');chev.style.transform=body.classList.contains('open')?'rotate(180deg)':'';
+  if(!body.classList.contains('open')) return;
+  if(key==='qhf'){ refreshQFeat(); setTimeout(()=>{ if(charts['q-c-feat-trend']) charts['q-c-feat-trend'].resize(); },30); return; }
+  if(key==='qhr'){ refreshQRule(); setTimeout(()=>{ if(charts['q-c-rule-trend']) charts['q-c-rule-trend'].resize(); },30); return; }
+  if(key==='qmt'){ refreshQModel(); setTimeout(()=>{ if(charts['q-c-model-trend']) charts['q-c-model-trend'].resize(); },30); return; }
+  if(key==='hf'){ refreshAlertFeatureTrend(); setTimeout(()=>{ if(charts['c-hist-feat']) charts['c-hist-feat'].resize(); },30); return; }
+  if(key==='mt'){ refreshAlertModelTrend(); setTimeout(()=>{ if(charts['c-model-trend']) charts['c-model-trend'].resize(); },30); return; }
+  if(body.classList.contains('open')&&!hi[key]){
+    hi[key]=true;const lbs=genDays(30);
+    if(key==='hr') mk('c-hist-rule',{type:'line',data:{labels:lbs,datasets:[{label:'命中率',data:rnd(30,6,1,.5),borderColor:'#e05c6e',borderWidth:1.5,pointRadius:0,tension:0.3,fill:false},{label:'基线',data:Array(30).fill(6.1),borderColor:'rgba(160,172,200,.5)',borderWidth:1,pointRadius:0,fill:false,borderDash:[6,4]}]},options:base});
+  }
+}
+
+// 初始化
+renderCal();
+applySelection();
+
+
+
+
+
+/* ═══════════════════════════════════════════════════════
+   MOCK 数据 & 动态刷新  v3
+═══════════════════════════════════════════════════════ */
+const MOCK_FEAT = {
+  '174|GG|新客':  { sample:873,  miss:'0.8%',  psi:0.31, vif:2.1, days:3, lv:'red',    mean:598, med:584, std:92,  q:'541–658', bMean:650, bMed:647, bStd:80, bQ:'596–704', distShift:3, alert:'分布显著左移：当日均值 598 vs 基线 650，下降 8.0%，PSI = 0.31（阈值 0.25）' },
+  '173|TT|新客':  { sample:541,  miss:'1.2%',  psi:0.28, vif:2.8, days:2, lv:'red',    mean:603, med:590, std:88,  q:'548–661', bMean:650, bMed:645, bStd:82, bQ:'592–708', distShift:2, alert:'分布左移：当日均值 603 vs 基线 650，下降 7.2%，PSI = 0.28（阈值 0.25）' },
+  '180|FB|老客':  { sample:1204, miss:'0.3%',  psi:0.14, vif:1.6, days:1, lv:'yellow', mean:632, med:628, std:78,  q:'575–690', bMean:650, bMed:648, bStd:76, bQ:'598–702', distShift:1, alert:'分布轻微左移：当日均值 632 vs 基线 650，PSI = 0.14（预警 0.10）' },
+  '174|GG|老客':  { sample:986,  miss:'0.5%',  psi:0.05, vif:1.3, days:0, lv:'normal', mean:647, med:645, std:79,  q:'594–701', bMean:650, bMed:648, bStd:80, bQ:'596–704', distShift:0, alert:null },
+  'ALL|ALL|新客': { sample:1890, miss:'0.9%',  psi:0.26, vif:2.4, days:2, lv:'red',    mean:607, med:595, std:90,  q:'545–669', bMean:650, bMed:647, bStd:80, bQ:'596–704', distShift:2, alert:'新客分布显著左移：均值 607 vs 基线 650，PSI = 0.26' },
+  'ALL|ALL|老客': { sample:1714, miss:'0.4%',  psi:0.06, vif:1.4, days:0, lv:'normal', mean:645, med:643, std:78,  q:'591–699', bMean:650, bMed:648, bStd:80, bQ:'596–704', distShift:0, alert:null },
+  '173|GG|老客':  { sample:720,  miss:'0.6%',  psi:0.08, vif:1.7, days:0, lv:'normal', mean:642, med:640, std:81,  q:'583–701', bMean:650, bMed:647, bStd:80, bQ:'596–704', distShift:0, alert:null },
+  '174|ALL|ALL':  { sample:2100, miss:'0.5%',  psi:0.19, vif:2.2, days:2, lv:'yellow', mean:625, med:618, std:84,  q:'562–684', bMean:650, bMed:647, bStd:80, bQ:'596–704', distShift:1, alert:'App 174 分布偏移：均值 625 vs 基线 650，PSI = 0.19' },
+  'ALL|ALL|ALL':  { sample:3604, miss:'0.6%',  psi:0.18, vif:2.0, days:2, lv:'yellow', mean:621, med:615, std:85,  q:'560–682', bMean:650, bMed:647, bStd:80, bQ:'596–704', distShift:1, alert:'综合分布偏移：全量均值 621 vs 基线 650，PSI = 0.18' },
+};
+const MOCK_RULE = {
+  '174|GG|新客':  { rate:24.3, base:6.1,  cnt:243,  total:1000, lv:'red',    diff:'+18.2 pp', days:2, alert:'命中率较基线显著上升：24.3% vs 6.1%（+18.2 pp），持续 2 天。',   bar:[75.7,24.3] },
+  '174|GG|老客':  { rate:15.1, base:6.5,  cnt:148,  total:980,  lv:'red',    diff:'+8.6 pp',  days:1, alert:'命中率上升：15.1% vs 6.5%（+8.6 pp）',                          bar:[84.9,15.1] },
+  '173|TT|新客':  { rate:28.7, base:5.8,  cnt:164,  total:571,  lv:'red',    diff:'+22.9 pp', days:3, alert:'命中率大幅上升：28.7% vs 5.8%（+22.9 pp），持续 3 天。',         bar:[71.3,28.7] },
+  '180|FB|老客':  { rate:7.2,  base:6.8,  cnt:87,   total:1207, lv:'normal', diff:'+0.4 pp',  days:0, alert:null,                                                            bar:[92.8,7.2]  },
+  'ALL|ALL|新客': { rate:22.1, base:6.0,  cnt:418,  total:1890, lv:'red',    diff:'+16.1 pp', days:2, alert:'新客全量命中率上升：22.1% vs 6.0%（+16.1 pp）',                bar:[77.9,22.1] },
+  'ALL|ALL|老客': { rate:7.8,  base:6.6,  cnt:134,  total:1718, lv:'normal', diff:'+1.2 pp',  days:0, alert:null,                                                            bar:[92.2,7.8]  },
+  '174|ALL|ALL':  { rate:20.1, base:6.3,  cnt:390,  total:1940, lv:'red',    diff:'+13.8 pp', days:2, alert:'App 174 全渠道命中率上升：20.1% vs 6.3%',                      bar:[79.9,20.1] },
+  'ALL|ALL|ALL':  { rate:19.2, base:6.2,  cnt:555,  total:2890, lv:'red',    diff:'+13.0 pp', days:2, alert:'全量命中率上升：19.2% vs 基线 6.2%（+13.0 pp）',               bar:[80.8,19.2] },
+};
+
+function getMock(table, app, ch, user) {
+  const tries = [`${app}|${ch}|${user}`,`${app}|ALL|${user}`,`ALL|ALL|${user}`,`${app}|ALL|ALL`,'ALL|ALL|ALL'];
+  for (const k of tries) if (table[k]) return table[k];
+  return table['ALL|ALL|ALL'];
+}
+
+function setEl(id, text) { const e=document.getElementById(id); if(e) e.textContent=text; }
+function setElHTML(id, html) { const e=document.getElementById(id); if(e) e.innerHTML=html; }
+function setCls(id, cls) { const e=document.getElementById(id); if(e) e.className=cls; }
+
+function formatDelta(current, base, decimals=2, unit='', badDirection='up') {
+  const cur = Number(current), b = Number(base);
+  if (isNaN(cur) || isNaN(b)) return '';
+  const diff = +(cur - b).toFixed(decimals);
+  const arrow = diff >= 0 ? '▲' : '▼';
+  const sign = diff > 0 ? '+' : '';
+  const shown = diff.toFixed(decimals);
+  const isBad = badDirection === 'down' ? diff < 0 : diff > 0;
+  const cls = isBad ? 'up' : 'down';
+  return `<span class="${cls}">${arrow} ${sign}${shown}${unit}</span>`;
+}
+function setThresholdDelta(id, type, metric, current, base, decimals=2, unit='') {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const cfg = getMetricConfig(type, metric);
+  const label = getThresholdLabel(type, metric);
+  const delta = formatDelta(current, base, decimals, unit, cfg.direction || 'up');
+  el.innerHTML = delta ? `<span>${label}</span> &nbsp; | &nbsp; ${delta}` : `<span>${label}</span>`;
+}
+function setStaticMetricSub(id, type, metric, current, base, decimals=2, unit='') {
+  setThresholdDelta(id, type, metric, current, base, decimals, unit);
+}
+
+function getMetricConfig(type, metric) {
+  return MONITOR_RULE_CONFIG.thresholds?.[type]?.[metric] || {};
+}
+function getMetricLevel(type, metric, value) {
+  const cfg = getMetricConfig(type, metric);
+  const n = Number(value);
+  if (!cfg || cfg.direction === 'none' || isNaN(n)) return '';
+  if (cfg.direction === 'down') {
+    if (cfg.critical !== null && cfg.critical !== undefined && n <= cfg.critical) return 'red';
+    if (cfg.warning  !== null && cfg.warning  !== undefined && n <= cfg.warning)  return 'yellow';
+  } else {
+    if (cfg.critical !== null && cfg.critical !== undefined && n >= cfg.critical) return 'red';
+    if (cfg.warning  !== null && cfg.warning  !== undefined && n >= cfg.warning)  return 'yellow';
+  }
+  return '';
+}
+function getThresholdLabel(type, metric) {
+  const cfg = getMetricConfig(type, metric);
+  return cfg.label || '';
+}
+function fillTemplate(tpl, data) {
+  return String(tpl || '').replace(/\{(\w+)\}/g, (_, key) => data[key] ?? '');
+}
+function buildFeatureAlertReason(d, status='apply') {
+  if (!d || d.lv === 'normal') return '';
+  const cfg = getMetricConfig('feature', 'psi');
+  const threshold = d.lv === 'red' ? cfg.critical : cfg.warning;
+  const levelText = d.lv === 'red' ? 'P0异常' : 'P1警告';
+  const action = Number(d.psi) >= Number(threshold) ? '超过' : '达到';
+  const shiftDirection = Number(d.mean) < Number(d.bMean) ? '左移' : Number(d.mean) > Number(d.bMean) ? '右移' : '基本持平';
+  const text = fillTemplate(MONITOR_RULE_CONFIG.alertTemplates.featurePsi, {
+    levelText, psi: d.psi, action, threshold, shiftDirection, mean: d.mean, baseMean: d.bMean
+  });
+  return status === 'loan' ? `放款口径：${text}` : text;
+}
+function applyMetricClass(id, type, metric) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const value = parseFloat(String(el.textContent).replace(/[^0-9.\-]/g,''));
+  el.className = 'sum-val ' + getMetricLevel(type, metric, value);
+}
+function initConfigDrivenText() {
+  const map = {
+    'feat-miss-threshold': ['feature','missingRate'],
+    'feat-psi-threshold': ['feature','psi'],
+    'q-feat-miss-threshold': ['feature','missingRate'],
+    'q-feat-psi-threshold': ['feature','psi'],
+    'model-auc-threshold': ['model','auc'],
+    'model-ks-threshold': ['model','ks'],
+    'model-lift-threshold': ['model','lift'],
+    'model-psi-threshold': ['model','psi'],
+    'q-model-auc-threshold': ['model','auc'],
+    'q-model-ks-threshold': ['model','ks'],
+    'q-model-lift-threshold': ['model','lift'],
+    'q-model-psi-threshold': ['model','psi']
+  };
+  Object.entries(map).forEach(([id,[type,metric]]) => setEl(id, getThresholdLabel(type, metric)));
+  applyMetricClass('model-auc','model','auc');
+  applyMetricClass('model-ks','model','ks');
+  applyMetricClass('model-lift','model','lift');
+  applyMetricClass('model-psi','model','psi');
+  setStaticMetricSub('model-auc-sub','model','auc',0.742,0.768,3,'');
+  setStaticMetricSub('model-ks-sub','model','ks',0.318,0.341,3,'');
+  setStaticMetricSub('model-lift-sub','model','lift',2.64,2.70,2,'');
+  setStaticMetricSub('model-psi-sub','model','psi',0.12,0.10,2,'');
+}
+
+function statBaseText(baseVal, currentVal, suffix='') {
+  const nBase = parseFloat(String(baseVal).replace(/[^0-9.\-]/g,''));
+  const nCur = parseFloat(String(currentVal).replace(/[^0-9.\-]/g,''));
+  if (!isNaN(nBase) && !isNaN(nCur)) {
+    const diff = +(nCur - nBase).toFixed(1);
+    if (diff > 0) return `基线：${baseVal}${suffix} | ▲ +${diff}${suffix}`;
+    if (diff < 0) return `基线：${baseVal}${suffix} | ▼ ${diff}${suffix}`;
+    return `基线：${baseVal}${suffix} | 持平`;
+  }
+  return `基线：${baseVal}${suffix}`;
+}
+
+function shiftedDist(shift) {
+  const base=[0.5,0.8,1.5,2.8,4.5,5.8,7.2,7.8,8.1,8.4,8.2,7.9,7.2,6.5,5.6,4.8,3.9,3.1,2.3,1.6];
+  return base.map((_,i)=>{
+    const si=Math.min(Math.max(Math.round(i-shift),0),19);
+    return +(base[i]*0.3+base[si]*0.7).toFixed(2);
+  });
+}
+
+function refreshFeat() {
+  const app  = document.getElementById('sel-app')?.value  || 'ALL';
+  const ch   = document.getElementById('sel-ch')?.value   || 'ALL';
+  const user = document.getElementById('sel-user')?.value || 'ALL';
+  const d = getMock(MOCK_FEAT, app, ch, user);
+
+  // KPI cards
+  setEl('feat-sample-val', d.sample.toLocaleString());
+  setEl('feat-miss-val', d.miss);
+  setThresholdDelta('feat-miss-sub','feature','missingRate', parseFloat(String(d.miss).replace('%','')), 5, 1, ' pp');
+  const psiEl = document.getElementById('feat-psi');
+  if (psiEl) { psiEl.textContent = d.psi; psiEl.className='sum-val '+(d.lv==='red'?'red':d.lv==='yellow'?'yellow':''); }
+  setThresholdDelta('feat-psi-sub','feature','psi', Number(d.psi), 0.25, 2, '');
+  const vifEl = document.getElementById('feat-vif-val');
+  if (vifEl) { vifEl.textContent=d.vif || 1.8; vifEl.className='sum-val '+getMetricLevel('feature','vif',d.vif||0); }
+
+  // Badge
+  const b = document.getElementById('feat-badge');
+  if (b) {
+    if (d.lv==='red')    { b.textContent='🔴 P0 异常'; b.className='badge b-red'; }
+    else if (d.lv==='yellow') { b.textContent='🟡 P1 警告'; b.className='badge b-yellow'; }
+    else                 { b.textContent='✅ 正常';    b.className='badge b-green'; }
+  }
+
+  // Alert banner：仅异常/警告展示；文案由配置阈值 + 模板生成，不调用 LLM
+  const banner = document.querySelector('#detail-feature .alert-banner');
+  if (banner) {
+    const alertText = buildFeatureAlertReason(d, 'apply');
+    if (alertText) { banner.style.display='flex'; banner.className='alert-banner'; banner.innerHTML=`<i data-lucide="alert-triangle" style="flex-shrink:0;width:13px;height:13px;margin-top:1px"></i>${alertText}`; }
+    else banner.style.display='none';
+  }
+
+  // Stats
+  const mainCls = d.lv==='red'?'stat-main red':d.lv==='yellow'?'stat-main yellow':'stat-main';
+  setEl('feat-stat-mean', d.mean); setCls('feat-stat-mean', mainCls); setEl('feat-stat-bmean', statBaseText(d.bMean, d.mean));
+  setEl('feat-stat-med', d.med); setCls('feat-stat-med', mainCls); setEl('feat-stat-bmed', statBaseText(d.bMed, d.med));
+  setEl('feat-stat-std', d.std); setCls('feat-stat-std', 'stat-main'); setEl('feat-stat-bstd', statBaseText(d.bStd, d.std));
+  setEl('feat-stat-q', d.q); setCls('feat-stat-q', 'stat-main'); setEl('feat-stat-bq', `基线：${d.bQ}`);
+
+  // 分布图
+  if (charts['c-dist']) {
+    const base=[0.5,0.8,1.5,2.8,4.5,5.8,7.2,7.8,8.1,8.4,8.2,7.9,7.2,6.5,5.6,4.8,3.9,3.1,2.3,1.6];
+    charts['c-dist'].data.datasets[0].data = base;
+    charts['c-dist'].data.datasets[1].data = shiftedDist(d.distShift||0);
+    charts['c-dist'].update('none');
+  }
+
+  lucide.createIcons();
+}
+
+function refreshRule() {
+  const app  = document.getElementById('rule-sel-app')?.value  || 'ALL';
+  const ch   = document.getElementById('rule-sel-ch')?.value   || 'ALL';
+  const user = document.getElementById('rule-sel-user')?.value || 'ALL';
+  const d = getMock(MOCK_RULE, app, ch, user);
+
+  // Badge
+  const rb = document.getElementById('rule-badge');
+  if (rb) {
+    if (d.lv==='red')    { rb.textContent='🔴 P0 异常'; rb.className='badge b-red'; }
+    else if (d.lv==='yellow') { rb.textContent='🟡 P1 警告'; rb.className='badge b-yellow'; }
+    else                 { rb.textContent='✅ 正常';    rb.className='badge b-green'; }
+  }
+
+  // KPI
+  const rateEl = document.getElementById('rule-hit-rate');
+  if (rateEl) { rateEl.textContent=d.rate+'%'; rateEl.className='rule-card-val '+(d.lv==='red'?'red':d.lv==='yellow'?'yellow':''); }
+  const diffEl = document.getElementById('rule-hit-diff');
+  if (diffEl) { diffEl.textContent='▲ '+d.diff; }
+  // baseline value in sub
+  const sub1 = document.querySelector('#detail-rule .rule-card:first-child .rule-card-sub b');
+  if (sub1) sub1.textContent = d.base+'%';
+  setEl('rule-hit-cnt', d.cnt);
+  const sub2 = document.getElementById('rule-hit-sub');
+  if (sub2) sub2.innerHTML=`总申请 ${d.total.toLocaleString()} 笔 | 持续 <b>${d.days} 天</b>`;
+
+  // Alert banner
+  const banner = document.querySelector('#detail-rule .alert-banner');
+  if (banner) {
+    if (d.alert) { banner.style.display='flex'; banner.innerHTML=`<i data-lucide="alert-triangle" style="flex-shrink:0;width:13px;height:13px;margin-top:1px"></i>${d.alert}`; }
+    else banner.style.display='none';
+  }
+
+  // bar chart (通过/拒绝比)
+  if (charts['c-rule-bar']) {
+    charts['c-rule-bar'].data.datasets[1].data = d.bar;
+    charts['c-rule-bar'].update('none');
+  }
+
+  lucide.createIcons();
+}
+
+
+/* ══════ 页面与查询页逻辑 ══════ */
+const Q_TARGETS = {
+  all: [],
+  feature: [
+    {value:'credit_score', label:'credit_score'},
+    {value:'age', label:'age'},
+    {value:'salary_fortnightly', label:'salary_fortnightly'},
+    {value:'gender', label:'gender'},
+    {value:'education', label:'education'},
+    {value:'ram_avail', label:'ram_avail'}
+  ],
+  rule: [
+    {value:'reject_age', label:'reject_age'},
+    {value:'reject_overdue_cnt_new', label:'reject_overdue_cnt_new'},
+    {value:'reject_credit_low', label:'reject_credit_low'},
+    {value:'reject_overdue_cnt_old', label:'reject_overdue_cnt_old'}
+  ],
+  model: [{value:'score_ng_old_v3', label:'score_ng_old_v3'}]
+};
+const MONITOR_OBJECTS = [
+  {type:'feature', target:'credit_score', name:'credit_score', kind:'特征 · 连续型', status:'red', metric:'PSI 0.31', app:'174', ch:'GG', user:'新客', desc:'分布显著左移 · 持续 3 天'},
+  {type:'rule', target:'reject_age', name:'reject_age', kind:'规则', status:'red', metric:'+22 pp', app:'174', ch:'GG', user:'新客', desc:'命中率异常升高 · 影响 243 笔'},
+  {type:'rule', target:'reject_overdue_cnt_new', name:'reject_overdue_cnt_new', kind:'规则', status:'red', metric:'+18 pp', app:'173', ch:'TT', user:'新客', desc:'新客规则锁定 · 持续 3 天'},
+  {type:'feature', target:'age', name:'age', kind:'特征 · 连续型', status:'yellow', metric:'PSI 0.14', app:'180', ch:'FB', user:'老客', desc:'轻微漂移 · 建议观察'},
+  {type:'model', target:'score_ng_old_v3', name:'score_ng_old_v3', kind:'模型分', status:'yellow', metric:'PSI 0.12', app:'ALL', ch:'ALL', user:'ALL', desc:'低分段占比升高'},
+  {type:'feature', target:'salary_fortnightly', name:'salary_fortnightly', kind:'特征 · 连续型', status:'yellow', metric:'PSI 0.11', app:'174', ch:'GG', user:'老客', desc:'收入分布轻微偏移'},
+  {type:'feature', target:'gender', name:'gender', kind:'特征 · 离散型', status:'normal', metric:'PSI 0.02', app:'ALL', ch:'ALL', user:'ALL', desc:'分布稳定'},
+  {type:'feature', target:'education', name:'education', kind:'特征 · 离散型', status:'normal', metric:'PSI 0.03', app:'ALL', ch:'ALL', user:'ALL', desc:'分布稳定'},
+  {type:'feature', target:'ram_avail', name:'ram_avail', kind:'特征 · 连续型', status:'normal', metric:'PSI 0.04', app:'ALL', ch:'ALL', user:'ALL', desc:'分布稳定'},
+  {type:'rule', target:'reject_credit_low', name:'reject_credit_low', kind:'规则', status:'normal', metric:'+0.3 pp', app:'ALL', ch:'ALL', user:'ALL', desc:'命中率接近基线'},
+  {type:'rule', target:'reject_overdue_cnt_old', name:'reject_overdue_cnt_old', kind:'规则', status:'normal', metric:'+0.4 pp', app:'ALL', ch:'ALL', user:'老客', desc:'老客规则稳定'}
+];
+let currentQObject = MONITOR_OBJECTS[0];
+let qQuickStatus = 'all';
+
+function switchPage(page) {
+  const isQuery = page === 'query';
+  const pa=document.getElementById('page-alert'), pq=document.getElementById('page-query');
+  if(pa) pa.style.display = isQuery ? 'none' : 'flex';
+  if(pq) pq.style.display = isQuery ? 'flex' : 'none';
+  document.querySelectorAll('.top-nav-item').forEach(x=>x.classList.toggle('active', x.dataset.page===page));
+  if(isQuery) { if(!document.getElementById('q-target').options.length) onQTypeChange(); renderQueryList(); setTimeout(()=>onQTargetChange(),0); }
+  lucide.createIcons();
+}
+
+function setSelectValue(id, value) {
+  const s=document.getElementById(id); if(!s) return;
+  for(let i=0;i<s.options.length;i++) if(s.options[i].value===value || s.options[i].text===value){s.selectedIndex=i;return;}
+}
+function getSelectedText(id){ const s=document.getElementById(id); return s && s.options[s.selectedIndex] ? s.options[s.selectedIndex].text : ''; }
+
+function statusText(status){ return status==='red'?'异常':status==='yellow'?'警告':'正常'; }
+function statusIcon(status){ return status==='red'?'🔴':status==='yellow'?'🟡':'🟢'; }
+function setQQuick(el, status){
+  document.querySelectorAll('[data-qquick]').forEach(x=>x.classList.remove('active'));
+  if(el) el.classList.add('active');
+  qQuickStatus = status || 'all';
+  renderQueryList();
+}
+function renderQueryList(){
+  const box=document.getElementById('q-results'); if(!box) return;
+  const type=document.getElementById('q-type')?.value || 'all';
+  const status=qQuickStatus || 'all';
+  const kw=(document.getElementById('q-search')?.value || '').trim().toLowerCase();
+  let list=MONITOR_OBJECTS.filter(o => (type==='all'||o.type===type) && (status==='all'||o.status===status));
+  if(kw) list=list.filter(o => (o.name+' '+o.target+' '+o.kind+' '+o.desc).toLowerCase().includes(kw));
+  setEl('q-result-count', list.length+' 个');
+  if(!list.length){ box.innerHTML='<div class="q-list-empty">没有匹配的监控对象</div>'; return; }
+  box.innerHTML=list.map(o=>{
+    const st = ''; // 状态不再用文字或 emoji 展示，交给前置圆点和异常维度标签表达
+    const abnormal = o.status==='normal' ? '' : `<span class="dtag hl">存在异常维度</span>`;
+    return `<div class="q-result ${currentQObject&&currentQObject.type===o.type&&currentQObject.target===o.target?'active':''}" onclick="selectQueryObject('${o.type}','${o.target}',false)">
+      <div class="dot ${o.status==='red'?'d-red':o.status==='yellow'?'d-yellow':'d-green'}" style="margin-top:4px"></div>
+      <div class="q-result-main"><div class="q-result-name">${o.name}</div><div class="q-result-meta">${o.kind}</div><div class="q-result-tags">${abnormal}</div></div>
+      ${st}
+    </div>`;
+  }).join('');
+}
+function selectQueryObject(type, target, syncFilters=true){
+  const obj=MONITOR_OBJECTS.find(o=>o.type===type && o.target===target) || MONITOR_OBJECTS[0];
+  currentQObject=obj;
+  const qType=document.getElementById('q-type');
+  if(qType && qType.value!=='all') setSelectValue('q-type', type);
+  const targetSel=document.getElementById('q-target');
+  if(targetSel){
+    let found=false;
+    for(let i=0;i<targetSel.options.length;i++) if(targetSel.options[i].value===target && targetSel.options[i].dataset.type===type){targetSel.selectedIndex=i;found=true;break;}
+    if(!found){ const o=document.createElement('option'); o.value=target; o.textContent=obj.name; o.dataset.type=type; targetSel.appendChild(o); targetSel.selectedIndex=targetSel.options.length-1; }
+  }
+  if(syncFilters){ setSelectValue('q-sel-app', obj.app); setSelectValue('q-sel-ch', obj.ch); setSelectValue('q-sel-user', obj.user); }
+  document.querySelectorAll('.q-panel').forEach(p=>p.style.display='none');
+  const panel=document.getElementById('q-detail-'+type); if(panel) panel.style.display='flex';
+  if(type==='feature') { setEl('q-feat-name', obj.name); refreshQFeat(); }
+  else if(type==='rule') { setEl('q-rule-name', obj.name); refreshQRule(); }
+  else { setEl('q-model-name', obj.name); refreshQModel(); }
+  renderQueryList();
+  lucide.createIcons();
+}
+function onQTypeChange() {
+  const type=document.getElementById('q-type')?.value || 'all';
+  const target=document.getElementById('q-target'); if(!target) return;
+  target.innerHTML='';
+  const objects = type==='all' ? MONITOR_OBJECTS : MONITOR_OBJECTS.filter(o=>o.type===type);
+  objects.forEach((it,i)=>{ const o=document.createElement('option'); o.value=it.target; o.textContent=it.name; o.dataset.type=it.type; if(i===0)o.selected=true; target.appendChild(o); });
+  renderQueryList();
+  const first = currentQObject && (type==='all' || currentQObject.type===type) ? currentQObject : objects[0];
+  if(first) selectQueryObject(first.type, first.target, false);
+}
+
+function onQTargetChange() {
+  const target=document.getElementById('q-target');
+  let type=document.getElementById('q-type')?.value || 'all';
+  if(target && target.options[target.selectedIndex]?.dataset.type) type=target.options[target.selectedIndex].dataset.type;
+  const obj = MONITOR_OBJECTS.find(o=>o.type===type && o.target===target?.value) || currentQObject || MONITOR_OBJECTS[0];
+  if(obj) selectQueryObject(obj.type, obj.target, false);
+}
+
+function onQDimChange() {
+  const type=(currentQObject && currentQObject.type) || document.getElementById('q-type')?.value || 'feature';
+  if(type==='feature') refreshQFeat();
+  else if(type==='rule') refreshQRule();
+  else refreshQModel();
+  renderQueryList();
+}
+
+function qDateText(){
+  const s=document.getElementById('q-date-start')?.value || '2026-04-27';
+  const e=document.getElementById('q-date-end')?.value || s;
+  const m=document.getElementById('q-baseline-mode')?.value || '30d';
+  let base = getConfiguredBaselineLabel(m);
+  if(m==='custom') base = `配置基线：${document.getElementById('q-base-start')?.value || ''} ~ ${document.getElementById('q-base-end')?.value || ''}`;
+  return (s===e ? s : `${s} ~ ${e}`) + ' · ' + base;
+}
+function updateQContext(prefix){
+  const app=document.getElementById('q-sel-app')?.value || 'ALL';
+  const ch=document.getElementById('q-sel-ch')?.value || 'ALL';
+  const user=document.getElementById('q-sel-user')?.value || 'ALL';
+  setEl(`q-${prefix}-dim-app`, app==='ALL'?'ALL App':`app ${app}`);
+  setEl(`q-${prefix}-dim-ch`, ch==='ALL'?'ALL 渠道':ch);
+  setEl(`q-${prefix}-dim-user`, user==='ALL'?'ALL 客群':user);
+  setEl(`q-${prefix}-date-text`, qDateText());
+}
+function toggleBaselineCustom(){
+  const el=document.getElementById('q-baseline-custom');
+  const isCustom=document.getElementById('q-baseline-mode')?.value==='custom';
+  if(el) el.style.display = isCustom ? 'flex' : 'none';
+  if(isCustom) { qbRenderCal(); lucide.createIcons(); }
+  onQDimChange();
+}
+function refreshBadDebtTrend(id, uplift=0){
+  // 坏账率图：X 轴为特征/模型分连续值分箱；柱子=样本占比，折线=坏账率
+  const isModel = id.indexOf('model') >= 0;
+  const labels = isModel
+    ? ['0-200','200-400','400-600','600-800','800-1000']
+    : ['460-500','500-540','540-580','580-620','620-660','660-700','700+'];
+  const sampleShare = isModel ? [8,28,38,18,8] : [6,12,18,24,20,13,7];
+  const badRateBase = isModel ? [18.5,10.8,6.2,3.4,1.8] : [10.8,8.6,6.9,5.1,3.6,2.4,1.5];
+  const badRate = badRateBase.map((v,i)=>+(v + uplift + (i===0?0.6:0)).toFixed(1));
+  const cfg={type:'bar',data:{labels,datasets:[
+    {label:'样本占比',data:sampleShare,backgroundColor:'rgba(59,111,240,.28)',borderColor:'rgba(59,111,240,.45)',borderWidth:1,yAxisID:'y'},
+    {type:'line',label:'坏账率',data:badRate,borderColor:'rgba(224,92,110,.85)',backgroundColor:'rgba(224,92,110,.12)',borderWidth:2,pointRadius:3,tension:.3,fill:false,yAxisID:'y1'}
+  ]},options:{...baseL,scales:{x:{...base.scales.x,title:{display:true,text:isModel?'模型分等频分箱':'特征值分箱',color:tc,font:{size:13}}},y:{...base.scales.y,beginAtZero:true,title:{display:true,text:'样本占比 %',color:tc,font:{size:13}}},y1:{position:'right',grid:{drawOnChartArea:false},ticks:{color:tc,font:{size:12}},title:{display:true,text:'坏账率 %',color:tc,font:{size:13}}}}}};
+  if(!charts[id]) mk(id,cfg);
+  else { const c=charts[id]; c.data.labels=labels; c.data.datasets[0].data=sampleShare; c.data.datasets[1].data=badRate; c.update('none'); }
+}
+
+function getQOrderStatus(prefix){
+  const s=document.getElementById(`q-${prefix}-order-status`);
+  return s ? s.value : 'apply';
+}
+function applyOrderStatusToFeatureData(data, status){
+  const d={...data};
+  if(status==='loan') {
+    d.sample = Math.max(1, Math.round((d.sample || 0) * 0.42));
+    d.miss = (Math.max(0.1, parseFloat(String(d.miss).replace('%','')) * 0.75)).toFixed(1) + '%';
+    d.psi = +(Math.max(0.01, Number(d.psi || 0) * 0.82).toFixed(2));
+    d.vif = +(Math.max(1.0, Number(d.vif || 1.8) * 1.08).toFixed(1));
+    d.mean = Math.round((d.mean || d.bMean || 0) + 10);
+    d.med = Math.round((d.med || d.bMed || 0) + 8);
+    d.alert = d.alert ? '放款口径：' + d.alert.replace('当日', '当前') : null;
+  } else {
+    d.vif = d.vif || 1.8;
+  }
+  return d;
+}
+function onQOrderStatusChange(){
+  const type=(currentQObject && currentQObject.type) || document.getElementById('q-type')?.value || 'feature';
+  if(type==='feature') refreshQFeat();
+  else if(type==='model') refreshQModel();
+}
+
+function refreshQFeat(app, ch, user) {
+  app = app || document.getElementById('q-sel-app')?.value || 'ALL';
+  ch = ch || document.getElementById('q-sel-ch')?.value || 'ALL';
+  user = user || document.getElementById('q-sel-user')?.value || 'ALL';
+  updateQContext('feat');
+  let d={...getMock(MOCK_FEAT, app, ch, user)};
+  if(currentQObject && currentQObject.type==='feature' && currentQObject.status==='normal') {
+    d={...d, sample:d.sample||1200, miss:'0.2%', psi:0.03, vif:d.vif||1.2, days:0, lv:'normal', mean:d.bMean||650, med:d.bMed||647, std:d.bStd||80, q:d.bQ||'596–704', distShift:0, alert:null};
+  }
+  d = applyOrderStatusToFeatureData(d, getQOrderStatus('feat'));
+  setEl('q-feat-sample', d.sample.toLocaleString());
+  setEl('q-feat-miss', d.miss);
+  setThresholdDelta('q-feat-miss-sub','feature','missingRate', parseFloat(String(d.miss).replace('%','')), 5, 1, ' pp');
+  const psi=document.getElementById('q-feat-psi'); if(psi){psi.textContent=d.psi; psi.className='sum-val '+(d.lv==='red'?'red':d.lv==='yellow'?'yellow':'');}
+  setThresholdDelta('q-feat-psi-sub','feature','psi', Number(d.psi), 0.25, 2, '');
+  const vif=document.getElementById('q-feat-vif'); if(vif){ vif.textContent=d.vif; vif.className='sum-val '+getMetricLevel('feature','vif',d.vif);}
+  const b=document.getElementById('q-feat-badge'); if(b){ if(d.lv==='red'){b.textContent='🔴 P0 异常';b.className='badge b-red';} else if(d.lv==='yellow'){b.textContent='🟡 P1 警告';b.className='badge b-yellow';} else {b.textContent='✅ 正常';b.className='badge b-green';} }
+  const banner=document.getElementById('q-feat-alert'); if(banner){ const alertText=buildFeatureAlertReason(d, getQOrderStatus('feat')); if(alertText){banner.style.display='flex'; banner.className='alert-banner'; banner.innerHTML=`<i data-lucide="alert-triangle"></i>${alertText}`;} else {banner.style.display='none';} }
+  const qMainCls=d.lv==='red'?'stat-main red':d.lv==='yellow'?'stat-main yellow':'stat-main';
+  setEl('q-feat-stat-mean', d.mean); setCls('q-feat-stat-mean', qMainCls); setEl('q-feat-stat-bmean', statBaseText(d.bMean, d.mean));
+  setEl('q-feat-stat-med', d.med); setCls('q-feat-stat-med', qMainCls); setEl('q-feat-stat-bmed', statBaseText(d.bMed, d.med));
+  setEl('q-feat-stat-std', d.std); setCls('q-feat-stat-std', 'stat-main'); setEl('q-feat-stat-bstd', statBaseText(d.bStd, d.std));
+  setEl('q-feat-stat-q', d.q); setCls('q-feat-stat-q', 'stat-main'); setEl('q-feat-stat-bq', `基线：${d.bQ}`);
+  const dist=shiftedDist(d.distShift||0);
+  if(!charts['q-c-dist']) mk('q-c-dist',{type:'bar',data:{labels:bins,datasets:[{label:'基线',data:bd,backgroundColor:'rgba(180,190,210,.55)',barPercentage:1,categoryPercentage:1},{label:'今日',data:dist,backgroundColor:'rgba(59,111,240,.75)',barPercentage:1,categoryPercentage:1}]},options:{...base,scales:{x:{...base.scales.x,ticks:{color:tc,font:{size:10},maxRotation:45}},y:base.scales.y}}});
+  else { charts['q-c-dist'].data.datasets[0].data=bd; charts['q-c-dist'].data.datasets[1].data=dist; charts['q-c-dist'].update('none'); }
+  refreshQFeatTrend(d);
+  refreshBadDebtTrend('q-c-feat-bad-trend', d.lv==='red'?1.2:d.lv==='yellow'?0.5:0);
+  lucide.createIcons();
+}
+
+function refreshQFeatTrend(d){
+  const metric = selVal('q-feat-trend-metric','psi');
+  const current = metric==='missingRate' ? d.miss : metric==='vif' ? d.vif : d.psi;
+  renderMetricTrend('q-c-feat-trend','feature',metric,current,d.lv || 'yellow', getTrendInterval('feat'));
+}
+
+function refreshQRule(app, ch, user) {
+  app = app || document.getElementById('q-sel-app')?.value || 'ALL';
+  ch = ch || document.getElementById('q-sel-ch')?.value || 'ALL';
+  user = user || document.getElementById('q-sel-user')?.value || 'ALL';
+  updateQContext('rule');
+  let d={...getMock(MOCK_RULE, app, ch, user)};
+  if(currentQObject && currentQObject.type==='rule' && currentQObject.status==='normal') {
+    d={...d, rate:6.4, base:6.1, cnt:64, total:1000, lv:'normal', diff:'+0.3 pp', days:0, alert:null, bar:[93.6,6.4]};
+  }
+  const rb=document.getElementById('q-rule-badge'); if(rb){ if(d.lv==='red'){rb.textContent='🔴 P0 异常';rb.className='badge b-red';} else if(d.lv==='yellow'){rb.textContent='🟡 P1 警告';rb.className='badge b-yellow';} else {rb.textContent='✅ 正常';rb.className='badge b-green';} }
+  const rate=document.getElementById('q-rule-hit-rate'); if(rate){rate.textContent=d.rate+'%'; rate.className='rule-card-val '+(d.lv==='red'?'red':d.lv==='yellow'?'yellow':'');}
+  setEl('q-rule-cnt', d.cnt.toLocaleString()); setEl('q-rule-base', d.base+'%'); setEl('q-rule-hit-diff', '▲ '+d.diff);
+  setElHTML('q-rule-hit-sub', `总申请 ${d.total.toLocaleString()} 笔 | 持续 <b>${d.days} 天</b>`);
+  const banner=document.getElementById('q-rule-alert'); if(banner){ if(d.alert){banner.style.display='flex'; banner.className='alert-banner'; banner.innerHTML=`<i data-lucide="alert-triangle"></i>${d.alert}`;} else {banner.style.display='none';} }
+  if(!charts['q-c-rule-bar']) mk('q-c-rule-bar',{type:'bar',data:{labels:['未命中','命中'],datasets:[{label:'基线',data:[100-d.base,d.base],backgroundColor:'rgba(180,190,210,.55)'},{label:'今日',data:d.bar,backgroundColor:['rgba(5,150,105,.6)','rgba(224,92,110,.75)']}]},options:{...baseL,indexAxis:'y'}});
+  else { const c=charts['q-c-rule-bar']; c.data.datasets[0].data=[100-d.base,d.base]; c.data.datasets[1].data=d.bar; c.update('none'); }
+  const segBase=[d.base, d.base+2.1, Math.max(1,d.base-2), d.base+3.4].map(x=>+x.toFixed(1));
+  const segToday=[d.rate, d.rate+14.2, Math.max(0,d.rate-9.1), d.rate+16.7].map(x=>+x.toFixed(1));
+  if(!charts['q-c-rule-seg']) mk('q-c-rule-seg',{type:'bar',data:{labels:['G1','G2','G3','G4'],datasets:[{label:'基线',data:segBase,backgroundColor:'rgba(180,190,210,.55)'},{label:'今日',data:segToday,backgroundColor:'rgba(59,111,240,.7)'}]},options:baseL});
+  else { const c=charts['q-c-rule-seg']; c.data.labels=['G1','G2','G3','G4']; c.data.datasets[0].data=segBase; c.data.datasets[1].data=segToday; c.update('none'); }
+  refreshQRuleTrend(d);
+  lucide.createIcons();
+}
+
+function refreshQRuleTrend(d){
+  const metric = selVal('q-rule-trend-metric','hitRate');
+  if(metric==='hitCount') {
+    const meta = {...TREND_METRIC_META.rule.hitCount, base: Math.max(1, Math.round((d.base || 6.1) / 100 * (d.total || 1000)))};
+    TREND_METRIC_META.rule.hitCount = meta;
+    renderMetricTrend('q-c-rule-trend','rule','hitCount',d.cnt,d.lv || 'yellow', getTrendInterval('rule'));
+  } else {
+    const meta = {...TREND_METRIC_META.rule.hitRate, base: d.base || 6.1};
+    TREND_METRIC_META.rule.hitRate = meta;
+    renderMetricTrend('q-c-rule-trend','rule','hitRate',d.rate,d.lv || 'yellow', getTrendInterval('rule'));
+  }
+}
+
+function refreshQModel(){
+  updateQContext('model');
+  const status=getQOrderStatus('model');
+  const todayData = status==='loan' ? [10,31,36,16,7] : [14,38,30,13,5];
+  const modelKpi = status==='loan'
+    ? {auc:0.756, ks:0.331, lift:2.78, psi:0.10, mean:438, std:79, skew:-0.28, uplift:.45}
+    : {auc:0.742, ks:0.318, lift:2.64, psi:0.12, mean:412, std:86, skew:-0.42, uplift:.7};
+  const setModelVal=(id,val,cls='')=>{const el=document.getElementById(id); if(el){el.textContent=val; el.className='sum-val '+cls;}};
+  setModelVal('q-model-auc', modelKpi.auc.toFixed(3), getMetricLevel('model','auc',modelKpi.auc));
+  setThresholdDelta('q-model-auc-sub','model','auc',modelKpi.auc,0.768,3,'');
+  setModelVal('q-model-ks', modelKpi.ks.toFixed(3), getMetricLevel('model','ks',modelKpi.ks));
+  setThresholdDelta('q-model-ks-sub','model','ks',modelKpi.ks,0.341,3,'');
+  setModelVal('q-model-lift', modelKpi.lift.toFixed(2), getMetricLevel('model','lift',modelKpi.lift));
+  setThresholdDelta('q-model-lift-sub','model','lift',modelKpi.lift,2.70,2,'');
+  setModelVal('q-model-psi', modelKpi.psi.toFixed(2), getMetricLevel('model','psi',modelKpi.psi));
+  setThresholdDelta('q-model-psi-sub','model','psi',modelKpi.psi,0.10,2,'');
+  setModelVal('q-model-mean', modelKpi.mean.toString());
+  setModelVal('q-model-std', modelKpi.std.toString());
+  setModelVal('q-model-skew', modelKpi.skew.toFixed(2));
+  if(!charts['q-c-model-dist']) mk('q-c-model-dist',{type:'bar',data:{labels:['Q1','Q2','Q3','Q4','Q5'],datasets:[{label:'基线',data:[8,28,38,18,8],backgroundColor:'rgba(180,190,210,.55)'},{label:'今日',data:todayData,backgroundColor:'rgba(59,111,240,.75)'}]},options:baseL});
+  else { const c=charts['q-c-model-dist']; c.data.labels=['Q1','Q2','Q3','Q4','Q5']; c.data.datasets[1].data=todayData; c.update('none'); }
+  refreshBadDebtTrend('q-c-model-bad-trend', modelKpi.uplift);
+  refreshQModelTrend(modelKpi);
+}
+
+
+function refreshQModelTrend(modelKpi){
+  const metric = selVal('q-model-trend-metric','auc');
+  const current = modelKpi?.[metric] ?? 0;
+  renderMetricTrend('q-c-model-trend','model',metric,current,'yellow', getTrendInterval('model'));
+}
+
+function goToQuery(type, target) {
+  const app = type==='rule' ? document.getElementById('rule-sel-app')?.value : document.getElementById('sel-app')?.value;
+  const ch  = type==='rule' ? document.getElementById('rule-sel-ch')?.value  : document.getElementById('sel-ch')?.value;
+  const user= type==='rule' ? document.getElementById('rule-sel-user')?.value: document.getElementById('sel-user')?.value;
+  switchPage('query');
+  setSelectValue('q-type', type || 'feature');
+  onQTypeChange();
+  if(target) setSelectValue('q-target', target);
+  else if(type==='rule') setSelectValue('q-target', (document.getElementById('rule-name')?.textContent || 'reject_age').trim());
+  else if(type==='model') setSelectValue('q-target', 'score_ng_old_v3');
+  else setSelectValue('q-target', 'credit_score');
+  setSelectValue('q-sel-app', app || 'ALL'); setSelectValue('q-sel-ch', ch || 'ALL'); setSelectValue('q-sel-user', user || 'ALL');
+  onQTargetChange();
+}
+
+/* ─── onchange 入口 ─── */
+function onDimChange() {
+  document.querySelectorAll('#detail-feature .dtag').forEach(t=>t.classList.remove('hl'));
+  document.querySelectorAll('#detail-feature .sel').forEach(s=>s.classList.remove('hl'));
+  setEl('feat-ctx-app', (document.getElementById('sel-app')?.value||'ALL')==='ALL' ? 'ALL App' : `app ${document.getElementById('sel-app')?.value}`);
+  setEl('feat-ctx-ch', (document.getElementById('sel-ch')?.value||'ALL')==='ALL' ? 'ALL 渠道' : (document.getElementById('sel-ch')?.value||'ALL'));
+  setEl('feat-ctx-user', document.getElementById('sel-user')?.value||'ALL');
+  refreshFeat();
+}
+function onRuleDimChange() {
+  document.querySelectorAll('#detail-rule .dtag').forEach(t=>t.classList.remove('hl'));
+  setEl('rule-ctx-app', (document.getElementById('rule-sel-app')?.value||'ALL')==='ALL' ? 'ALL App' : `app ${document.getElementById('rule-sel-app')?.value}`);
+  setEl('rule-ctx-ch', (document.getElementById('rule-sel-ch')?.value||'ALL')==='ALL' ? 'ALL 渠道' : (document.getElementById('rule-sel-ch')?.value||'ALL'));
+  setEl('rule-ctx-user', document.getElementById('rule-sel-user')?.value||'ALL');
+  refreshRule();
+}
+initConfigDrivenText();
+updateConfiguredBaselineLabels();
+</script>
+</body>
+</html>

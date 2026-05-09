@@ -1,0 +1,38 @@
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from app.routers import health
+from app.routers.alerts import router as alerts_router
+from app.routers.objects import router as objects_router
+from app.routers.rules import router as rules_router
+from app.routers.misc import router as misc_router
+from app.database import engine, Base
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+
+
+app = FastAPI(
+    title="风控监控中心 API",
+    version="0.2.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+PREFIX = "/api/v1"
+app.include_router(health.router, prefix=PREFIX)
+app.include_router(alerts_router, prefix=PREFIX)
+app.include_router(objects_router, prefix=PREFIX)
+app.include_router(rules_router, prefix=PREFIX)
+app.include_router(misc_router, prefix=PREFIX)

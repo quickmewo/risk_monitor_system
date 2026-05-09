@@ -1,0 +1,7 @@
+rule_code,rule_level,rule_name,country,object_type,object_code,metric_code,analysis_scope_dimensions,analysis_scope_expr,locate_dimensions,aggregation_hierarchy,direction,compare_type,baseline_type,p1_threshold,p0_threshold,threshold_unit,alert_enabled,rule_status,remark
+CSV_TEST_GLOBAL_PSI,global,CSV测试-全局PSI,ALL,feature,ALL,psi,,ALL,,ALL>app_id>app_id+channel,higher_abnormal,fixed_threshold,not_applicable,0.10,0.25,value,1,active,[MOCK/CSV测试] 全局PSI规则
+CSV_TEST_NG_AUC,country,CSV测试-NG国家AUC,NG,model_score,ALL,auc,,ALL,,ALL>app_id,lower_abnormal,fixed_threshold,not_applicable,0.70,0.65,value,1,active,[MOCK/CSV测试] NG国家AUC
+CSV_TEST_OBJ_OVERRIDE,object,CSV测试-对象覆盖,NG,model_score,score_ng_old,auc,,ALL,,ALL>app_id,lower_abnormal,fixed_threshold,not_applicable,0.72,0.68,value,1,active,[MOCK/CSV测试] 对象覆盖
+CSV_TEST_L1_MISSING,global,,ALL,feature,ALL,psi,,ALL,,ALL>app_id,higher_abnormal,fixed_threshold,not_applicable,0.10,0.25,value,1,active,[MOCK/CSV测试] L1错误：rule_name为空
+CSV_TEST_L2_BAD_THRESHOLDS,global,CSV测试-L2阈值倒挂,ALL,feature,ALL,missing_rate,,ALL,,ALL>app_id,higher_abnormal,fixed_threshold,not_applicable,0.30,0.10,ratio,1,active,[MOCK/CSV测试] L2错误：higher_abnormal但p0<p1
+CSV_TEST_GLOBAL_PSI,global,CSV测试-全局PSI重复,ALL,feature,ALL,psi,,ALL,,ALL>app_id>app_id+channel,higher_abnormal,fixed_threshold,not_applicable,0.10,0.25,value,1,active,[MOCK/CSV测试] L3错误：rule_code重复

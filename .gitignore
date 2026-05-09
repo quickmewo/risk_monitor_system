@@ -1,0 +1,23 @@
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node
+node_modules/
+dist/
+frontend/dist/
+
+# Local data and runtime artifacts
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+*.log
+
+# Editor/local tooling
+.idea/
+.vscode/

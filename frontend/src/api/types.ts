@@ -1,0 +1,337 @@
+/* ============================================================
+   API Response Envelope
+   ============================================================ */
+export interface ApiEnvelope<T> {
+  code: number
+  message: string
+  data: T
+}
+
+/* ============================================================
+   Alerts
+   ============================================================ */
+export interface AlertCenterSummary {
+  p0_count: number
+  p1_count: number
+  total_objects: number
+  by_object_type: Record<string, number>
+}
+
+export interface AlertCenterItem {
+  event_id: number
+  object_type: string
+  object_code: string
+  object_name: string
+  metric_code: string
+  level: string
+  current_value: number | null
+  baseline_value: number | null
+  delta_value: number | null
+  delta_ratio: number | null
+  threshold_text: string | null
+  reason_text: string | null
+  dimensions: AlertDimensions
+  aggregation_level: string
+  has_children: boolean
+  children_count: number
+  independent_child_note: string | null
+  stat_date: string
+}
+
+export interface AlertDimensions {
+  country: string
+  scene: string
+  os: string
+  customer_group: string
+  app_id: string
+  channel: string
+}
+
+export interface AlertCenterResponse {
+  summary: AlertCenterSummary
+  total: number
+  page: number
+  page_size: number
+  items: AlertCenterItem[]
+}
+
+export interface AlertDetailEvent {
+  event_id: number
+  object_type: string
+  object_code: string
+  metric_code: string
+  stat_date: string
+  granularity: string
+  level: string
+  status: string
+  current_value: number | null
+  baseline_value: number | null
+  delta_value: number | null
+  delta_ratio: number | null
+  threshold_text: string | null
+  reason_text: string | null
+  dimensions: AlertDimensions
+  aggregation_level: string
+  suppressed_by_event_id: number | null
+  independent_child_note: string | null
+  rule_code: string | null
+  rule_name: string | null
+  event_batch_id: string | null
+}
+
+export interface KpiCard {
+  label: string
+  metric_code: string
+  value: number | null
+  display_value: string
+  baseline?: number | null
+  baseline_display?: string
+  delta?: number | null
+  delta_display?: string
+  threshold_text?: string
+  status?: string
+  unit?: string
+}
+
+export interface DistributionPayload {
+  xAxis: string[]
+  current: number[]
+  baseline: number[]
+  unit?: string
+}
+
+export interface DetailMetric {
+  metric_code: string
+  metric_label?: string
+  stat_date: string
+  granularity?: string
+  aggregation_level: string
+  scene?: string
+  os?: string
+  customer_group?: string
+  app_id: string
+  channel: string
+  current_value: number | null
+  baseline_value: number | null
+  delta_value?: number | null
+  delta_ratio?: number | null
+  level: string
+  matched_rule: string | null
+  dimension_display?: string
+}
+
+export interface AlertDetailResponse {
+  event: AlertDetailEvent
+  matched_rule: MatchedRule | null
+  rule?: MatchedRule | null
+  reason_struct: Record<string, unknown> | null
+  sibling_metrics?: DetailMetric[]
+  kpi_cards?: KpiCard[]
+  distribution?: DistributionPayload | null
+  chart_type?: 'distribution' | 'group_compare' | 'score_distribution' | string | null
+  history?: LatestAlert[]
+}
+
+export interface MatchedRule {
+  rule_code: string
+  rule_name: string
+  rule_level: string
+  direction: string
+  compare_type: string
+  baseline_type: string
+  p1_threshold: number | null
+  p0_threshold: number | null
+  threshold_unit: string
+  aggregation_hierarchy: string
+  remark: string | null
+}
+
+export interface ChildAlertItem {
+  event_id: number
+  level: string
+  object_code: string
+  metric_code: string
+  aggregation_level: string
+  app_id: string
+  channel: string
+  current_value: number | null
+  reason_text: string | null
+}
+
+export interface AlertChildrenResponse {
+  parent_event_id: number
+  total: number
+  children: ChildAlertItem[]
+}
+
+/* ============================================================
+   Objects
+   ============================================================ */
+export interface MonitorObject {
+  object_id: number
+  object_type: string
+  object_code: string
+  object_name: string
+  country: string
+  description: string | null
+  is_active: boolean
+}
+
+export interface ObjectListResponse {
+  total: number
+  page: number
+  page_size: number
+  items: MonitorObject[]
+}
+
+export type KpiCardItem = KpiCard
+
+export interface LatestMetric {
+  metric_code: string
+  metric_label?: string
+  stat_date: string
+  aggregation_level: string
+  app_id: string
+  channel: string
+  current_value: number | null
+  baseline_value: number | null
+  delta_value?: number | null
+  delta_ratio?: number | null
+  level: string
+  matched_rule: string | null
+  dimension_display?: string
+}
+
+export interface LatestAlert {
+  event_id: number
+  metric_code: string
+  level: string
+  stat_date: string
+  current_value: number | null
+  reason_text: string | null
+  suppressed_by_event_id: number | null
+  metric_display?: string
+  dimension_display?: string
+}
+
+export interface ObjectDetailResponse {
+  object: MonitorObject
+  latest_status: string
+  kpi_cards: KpiCardItem[]
+  latest_metrics: LatestMetric[]
+  latest_alerts: LatestAlert[]
+  distribution?: DistributionPayload | null
+  chart_type?: string | null
+}
+
+export interface TrendPoint {
+  stat_date: string
+  value: number | null
+  baseline: number | null
+  level: string
+}
+
+export interface TrendSeries {
+  metric_code: string
+  points: TrendPoint[]
+}
+
+export interface ObjectTrendResponse {
+  granularity: string
+  metric_code?: string
+  metric_label?: string
+  p1Threshold?: number | null
+  p0Threshold?: number | null
+  thresholdUnit?: string | null
+  series: TrendSeries[]
+}
+
+export interface ObjectAlertItem {
+  event_id: number
+  metric_code: string
+  level: string
+  stat_date: string
+  granularity: string
+  current_value: number | null
+  threshold_text: string | null
+  reason_text: string | null
+  suppressed_by_event_id: number | null
+  metric_display?: string
+  dimension_display?: string
+}
+
+export interface ObjectAlertsResponse {
+  total: number
+  page: number
+  page_size: number
+  items: ObjectAlertItem[]
+}
+
+/* ============================================================
+   Rules
+   ============================================================ */
+export interface RuleListItem {
+  rule_id: number
+  rule_code: string
+  rule_name: string
+  rule_level: string
+  rule_status: string
+  alert_enabled: number
+  object_type: string
+  object_code: string
+  metric_code: string
+  country: string
+  direction: string
+  compare_type: string
+  baseline_type: string
+  p1_threshold: number | null
+  p0_threshold: number | null
+  threshold_unit: string
+  aggregation_hierarchy: string
+  remark: string | null
+}
+
+export interface RuleListResponse {
+  total: number
+  page: number
+  page_size: number
+  items: RuleListItem[]
+}
+
+export interface EffectiveCandidate {
+  rule_code: string
+  rule_level: string
+  sort_key: string[]
+}
+
+export interface EffectiveRuleResponse {
+  matched: MatchedRule | null
+  candidates: EffectiveCandidate[]
+  trace: string
+}
+
+/* ============================================================
+   Dimensions
+   ============================================================ */
+export interface DimensionOptions {
+  country: string[]
+  scene: string[]
+  os: string[]
+  customer_group: string[]
+  app_id: string[]
+  channel: string[]
+  granularity: string[]
+  object_type: string[]
+  metric_code_by_type: Record<string, string[]>
+}
+
+/* ============================================================
+   Evaluate
+   ============================================================ */
+export interface EvaluateRunResponse {
+  event_batch_id: string
+  generated_count: number
+  visible_count: number
+  suppressed_count: number
+  eval_counts: Record<string, number>
+}

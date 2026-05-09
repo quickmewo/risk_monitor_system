@@ -1,0 +1,268 @@
+"""Monitor objects API endpoints."""
+from __future__ import annotations
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from typing import Optional
+from fastapi import APIRouter, Depends
+from sqlalchemy import select, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.database import get_db
+from app.models import MonitorObject, MetricResult, AlertEvent, AlertRuleConfig
+from app.routers.common import ok, err
+from evaluator.rule_registry import find_rule_for_result
+from evaluator.direction_handlers import evaluate_direction
+from app.services.detail_builder import (
+    build_kpi_cards,
+    format_dimension_display,
+    latest_status_for_cards,
+    metric_display,
+    metric_label,
+    pick_distribution,
+    rule_for_metric,
+    serialize_metric_row,
+)
+
+router = APIRouter(prefix="/objects", tags=["objects"])
+
+
+@router.get("")
+async def list_objects(
+    object_type: Optional[str] = None,
+    country: Optional[str] = None,
+    keyword: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        filters = []
+        if object_type:
+            filters.append(MonitorObject.object_type == object_type)
+        if country:
+            filters.append(MonitorObject.country == country)
+        if keyword:
+            kw = f"%{keyword}%"
+            filters.append(or_(MonitorObject.object_code.like(kw), MonitorObject.object_name.like(kw)))
+
+        total_r = await db.execute(select(func.count()).select_from(MonitorObject).where(*filters))
+        total = total_r.scalar() or 0
+        offset = (page - 1) * page_size
+        rows_r = await db.execute(
+            select(MonitorObject).where(*filters)
+            .order_by(MonitorObject.object_type, MonitorObject.object_code)
+            .offset(offset).limit(page_size)
+        )
+        rows = rows_r.scalars().all()
+        items = [{"object_id": r.id, "object_type": r.object_type, "object_code": r.object_code, "object_name": r.object_name, "country": r.country, "description": r.description, "is_active": r.is_active} for r in rows]
+        return ok({"total": total, "page": page, "page_size": page_size, "items": items})
+    except Exception as e:
+        return err(str(e))
+
+
+@router.get("/{object_type}/{object_code}/trend")
+async def object_trend(
+    object_type: str,
+    object_code: str,
+    start_date: str,
+    end_date: str,
+    metric_code: Optional[str] = None,
+    granularity: str = "1d",
+    aggregation_level: str = "ALL",
+    country: Optional[str] = None,
+    scene: str = "ALL",
+    os: str = "ALL",
+    customer_group: str = "ALL",
+    app_id: str = "ALL",
+    channel: str = "ALL",
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
+        rules = list(rules_r.scalars().all())
+
+        filters = [
+            MetricResult.object_type == object_type,
+            MetricResult.object_code == object_code,
+            MetricResult.granularity == granularity,
+            MetricResult.stat_date >= start_date,
+            MetricResult.stat_date <= end_date,
+            MetricResult.aggregation_level == aggregation_level,
+        ]
+        if country:
+            filters.append(MetricResult.country == country)
+        filters.extend([
+            MetricResult.scene == scene,
+            MetricResult.os == os,
+            MetricResult.customer_group == customer_group,
+            MetricResult.app_id == app_id,
+            MetricResult.channel == channel,
+        ])
+        if metric_code:
+            codes = [c.strip() for c in metric_code.split(",")]
+            filters.append(MetricResult.metric_code.in_(codes))
+
+        mr_r = await db.execute(select(MetricResult).where(*filters).order_by(MetricResult.metric_code, MetricResult.stat_date))
+        rows = mr_r.scalars().all()
+
+        # Group by metric_code
+        from collections import defaultdict
+        series_map: dict = defaultdict(list)
+        for mr in rows:
+            rule, _ = find_rule_for_result(mr, rules)
+            if rule is None:
+                level = "no_rule"
+            else:
+                level = evaluate_direction(rule=rule, current_value=mr.current_value, baseline_value=mr.baseline_value, delta_value=mr.delta_value, delta_ratio=mr.delta_ratio)
+            series_map[mr.metric_code].append({"stat_date": mr.stat_date, "value": mr.current_value, "baseline": mr.baseline_value, "level": level})
+
+        series = [{"metric_code": mc, "points": pts} for mc, pts in series_map.items()]
+        threshold_rule = None
+        metric_for_threshold = metric_code.split(",")[0].strip() if metric_code else (series[0]["metric_code"] if series else None)
+        if rows:
+            threshold_rule = rule_for_metric(rows[0], rules)
+        elif metric_for_threshold:
+            threshold_rule = rule_for_metric({
+                "object_type": object_type,
+                "object_code": object_code,
+                "metric_code": metric_for_threshold,
+                "country": country or "ALL",
+                "scene": scene,
+                "os": os,
+                "customer_group": customer_group,
+                "aggregation_level": aggregation_level,
+            }, rules)
+        if threshold_rule and threshold_rule.direction in {"display_only", "pending"}:
+            threshold_rule = None
+
+        return ok({
+            "granularity": granularity,
+            "metric_code": metric_for_threshold,
+            "metric_label": metric_label(metric_for_threshold),
+            "p1Threshold": threshold_rule.p1_threshold if threshold_rule else None,
+            "p0Threshold": threshold_rule.p0_threshold if threshold_rule else None,
+            "thresholdUnit": threshold_rule.threshold_unit if threshold_rule else None,
+            "series": series,
+        })
+    except Exception as e:
+        return err(str(e))
+
+
+@router.get("/{object_type}/{object_code}/alerts")
+async def object_alerts(
+    object_type: str,
+    object_code: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    granularity: Optional[str] = None,
+    level: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        filters = [AlertEvent.object_type == object_type, AlertEvent.object_code == object_code]
+        if start_date:
+            filters.append(AlertEvent.stat_date >= start_date)
+        if end_date:
+            filters.append(AlertEvent.stat_date <= end_date)
+        if granularity:
+            filters.append(AlertEvent.granularity == granularity)
+        if level:
+            filters.append(AlertEvent.level == level)
+
+        total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*filters))
+        total = total_r.scalar() or 0
+        offset = (page - 1) * page_size
+        ev_r = await db.execute(select(AlertEvent).where(*filters).order_by(AlertEvent.stat_date.desc(), AlertEvent.created_at.desc()).offset(offset).limit(page_size))
+        events = ev_r.scalars().all()
+        items = [
+            {
+                "event_id": ev.id,
+                "metric_code": ev.metric_code,
+                "level": ev.level,
+                "stat_date": ev.stat_date,
+                "granularity": ev.granularity,
+                "current_value": ev.current_value,
+                "threshold_text": ev.threshold_text,
+                "reason_text": ev.reason_text,
+                "suppressed_by_event_id": ev.suppressed_by_event_id,
+                "metric_display": metric_display(ev.metric_code, ev.current_value),
+                "dimension_display": format_dimension_display(ev),
+            }
+            for ev in events
+        ]
+        return ok({"total": total, "page": page, "page_size": page_size, "items": items})
+    except Exception as e:
+        return err(str(e))
+
+
+@router.get("/{object_type}/{object_code}")
+async def object_detail(
+    object_type: str,
+    object_code: str,
+    stat_date: Optional[str] = None,
+    granularity: str = "1d",
+    country: Optional[str] = None,
+    aggregation_level: str = "ALL",
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        obj_r = await db.execute(select(MonitorObject).where(MonitorObject.object_type == object_type, MonitorObject.object_code == object_code))
+        obj = obj_r.scalars().first()
+        if obj is None:
+            return err(f"MonitorObject {object_type}/{object_code} not found", code=404)
+
+        if stat_date is None:
+            latest_r = await db.execute(select(func.max(MetricResult.stat_date)).where(MetricResult.object_type == object_type, MetricResult.object_code == object_code, MetricResult.granularity == granularity))
+            stat_date = latest_r.scalar()
+
+        rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
+        rules = list(rules_r.scalars().all())
+
+        mr_filters = [
+            MetricResult.object_type == object_type,
+            MetricResult.object_code == object_code,
+            MetricResult.granularity == granularity,
+            MetricResult.aggregation_level == aggregation_level,
+        ]
+        if stat_date:
+            mr_filters.append(MetricResult.stat_date == stat_date)
+        if country:
+            mr_filters.append(MetricResult.country == country)
+
+        mr_r = await db.execute(select(MetricResult).where(*mr_filters).order_by(MetricResult.metric_code).limit(50))
+        metric_rows = mr_r.scalars().all()
+
+        kpi_cards = build_kpi_cards(object_type, metric_rows, rules)
+        latest_metrics = [serialize_metric_row(row, rules) for row in metric_rows]
+        overall_status = latest_status_for_cards(kpi_cards)
+        chart_type, distribution = pick_distribution(object_type, metric_rows)
+
+        alerts_r = await db.execute(select(AlertEvent).where(AlertEvent.object_type == object_type, AlertEvent.object_code == object_code).order_by(AlertEvent.created_at.desc()).limit(10))
+        latest_alerts = [
+            {
+                "event_id": ev.id,
+                "metric_code": ev.metric_code,
+                "level": ev.level,
+                "stat_date": ev.stat_date,
+                "current_value": ev.current_value,
+                "reason_text": ev.reason_text,
+                "suppressed_by_event_id": ev.suppressed_by_event_id,
+                "metric_display": metric_display(ev.metric_code, ev.current_value),
+                "dimension_display": format_dimension_display(ev),
+            }
+            for ev in alerts_r.scalars().all()
+        ]
+
+        return ok({
+            "object": {"object_id": obj.id, "object_type": obj.object_type, "object_code": obj.object_code, "object_name": obj.object_name, "country": obj.country, "description": obj.description, "is_active": obj.is_active},
+            "latest_status": overall_status,
+            "kpi_cards": kpi_cards,
+            "latest_metrics": latest_metrics,
+            "latest_alerts": latest_alerts,
+            "distribution": distribution,
+            "chart_type": chart_type,
+        })
+    except Exception as e:
+        return err(str(e))
