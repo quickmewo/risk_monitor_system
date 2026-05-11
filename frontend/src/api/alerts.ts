@@ -2,7 +2,8 @@ import type { ApiEnvelope } from './types'
 import client from './client'
 
 export interface AlertCenterParams {
-  stat_date: string
+  stat_date?: string
+  mode?: 'date' | 'latest'
   granularity?: string
   object_type?: string
   country?: string

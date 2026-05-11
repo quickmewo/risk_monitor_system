@@ -19,8 +19,9 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 @router.get("/center")
 async def alerts_center(
-    stat_date: str,
-    granularity: str = "1d",
+    stat_date: Optional[str] = None,
+    mode: str = "latest",
+    granularity: str = "all",
     object_type: Optional[str] = None,
     country: Optional[str] = None,
     level: Optional[str] = None,
@@ -30,11 +31,20 @@ async def alerts_center(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        mode = mode if mode in {"date", "latest"} else "latest"
         filters = [
-            AlertEvent.stat_date == stat_date,
-            AlertEvent.granularity == granularity,
             AlertEvent.suppressed_by_event_id == None,  # noqa: E711
+            AlertEvent.object_code != "test_obj",
+            AlertEvent.object_code.notlike("obj_%"),
+            AlertEvent.object_code.notlike("dedup_obj_%"),
+            AlertEvent.object_code.notlike("stable_obj_%"),
         ]
+        if mode == "date":
+            if not stat_date:
+                return err("stat_date is required when mode=date", code=400)
+            filters.append(AlertEvent.stat_date == stat_date)
+        if granularity != "all":
+            filters.append(AlertEvent.granularity == granularity)
         if object_type:
             filters.append(AlertEvent.object_type == object_type)
         if country:
@@ -63,7 +73,7 @@ async def alerts_center(
         offset = (page - 1) * page_size
         events_r = await db.execute(
             select(AlertEvent).where(*filters)
-            .order_by(AlertEvent.level.asc(), AlertEvent.created_at.desc())
+            .order_by(AlertEvent.level.asc(), AlertEvent.created_at.desc(), AlertEvent.stat_date.desc())
             .offset(offset).limit(page_size)
         )
         events = events_r.scalars().all()
@@ -94,6 +104,7 @@ async def alerts_center(
                 "children_count": children_count,
                 "independent_child_note": ev.independent_child_note,
                 "stat_date": ev.stat_date,
+                "granularity": ev.granularity,
             })
 
         return ok({"summary": {"p0_count": p0_count, "p1_count": p1_count, "total_objects": total_objects, "by_object_type": by_object_type}, "total": total, "page": page, "page_size": page_size, "items": items})
@@ -159,6 +170,7 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
         )
         sibling_rows = sibling_r.scalars().all()
         chart_type, distribution = pick_distribution(ev.object_type, sibling_rows)
+        window_info = pick_window_info(sibling_rows)
         kpi_cards = build_kpi_cards(ev.object_type, sibling_rows, rules, event=ev)
         sibling_metrics = [serialize_metric_row(row, rules, event=ev) for row in sibling_rows]
 
@@ -202,7 +214,28 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
             "kpi_cards": kpi_cards,
             "distribution": distribution,
             "chart_type": chart_type,
+            "window_info": window_info,
             "history": history,
         })
     except Exception as e:
         return err(str(e))
+
+
+def pick_window_info(metric_rows: list) -> dict | None:
+    for row in metric_rows:
+        raw = getattr(row, "extra_json", None)
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            continue
+        current_window = payload.get("current_window")
+        baseline_window = payload.get("baseline_window")
+        if current_window or baseline_window:
+            return {
+                "window_type": payload.get("window_type"),
+                "current_window": current_window,
+                "baseline_window": baseline_window,
+            }
+    return None

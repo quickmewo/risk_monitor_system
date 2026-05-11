@@ -1,6 +1,6 @@
 from datetime import datetime
 from sqlalchemy import (
-    Integer, String, Float, Text, DateTime
+    Integer, String, Float, Text, DateTime, Index
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
@@ -75,6 +75,57 @@ class MetricResult(Base):
     baseline_code: Mapped[str | None] = mapped_column(String, nullable=True)
     sample_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     extra_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    update_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class FeatureDistributionSnapshot(Base):
+    __tablename__ = "feature_distribution_snapshot"
+    __table_args__ = (
+        Index(
+            "idx_feature_dist_lookup",
+            "object_code",
+            "country",
+            "scene",
+            "os",
+            "customer_group",
+            "app_id",
+            "channel",
+            "aggregation_level",
+            "window_type",
+            "window_role",
+            "stat_date",
+        ),
+        Index(
+            "idx_feature_dist_window",
+            "object_code",
+            "window_type",
+            "window_start",
+            "window_end",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    object_type: Mapped[str] = mapped_column(String, default="feature", nullable=False)
+    object_code: Mapped[str] = mapped_column(String, nullable=False)
+    country: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
+    scene: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
+    os: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
+    customer_group: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
+    app_id: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
+    channel: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
+    aggregation_level: Mapped[str] = mapped_column(String, nullable=False)
+    window_type: Mapped[str] = mapped_column(String, nullable=False)
+    window_start: Mapped[str] = mapped_column(String, nullable=False)
+    window_end: Mapped[str] = mapped_column(String, nullable=False)
+    window_role: Mapped[str] = mapped_column(String, nullable=False)
+    bin_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    bin_label: Mapped[str] = mapped_column(String, nullable=False)
+    bin_left: Mapped[float | None] = mapped_column(Float, nullable=True)
+    bin_right: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sample_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    bin_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    bin_pct: Mapped[float] = mapped_column(Float, nullable=False)
+    stat_date: Mapped[str] = mapped_column(String, nullable=False)
     update_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 

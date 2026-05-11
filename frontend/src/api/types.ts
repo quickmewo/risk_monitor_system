@@ -36,6 +36,7 @@ export interface AlertCenterItem {
   children_count: number
   independent_child_note: string | null
   stat_date: string
+  granularity: string
 }
 
 export interface AlertDimensions {
@@ -115,6 +116,7 @@ export interface DetailMetric {
   baseline_value: number | null
   delta_value?: number | null
   delta_ratio?: number | null
+  sample_count?: number | null
   level: string
   matched_rule: string | null
   dimension_display?: string
@@ -129,7 +131,14 @@ export interface AlertDetailResponse {
   kpi_cards?: KpiCard[]
   distribution?: DistributionPayload | null
   chart_type?: 'distribution' | 'group_compare' | 'score_distribution' | string | null
+  window_info?: WindowInfo | null
   history?: LatestAlert[]
+}
+
+export interface WindowInfo {
+  window_type?: string | null
+  current_window?: { start?: string; end?: string } | null
+  baseline_window?: { start?: string; end?: string } | null
 }
 
 export interface MatchedRule {

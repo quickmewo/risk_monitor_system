@@ -122,7 +122,21 @@ def pick_distribution(object_type: str, metric_rows: list[Any]) -> tuple[str | N
         chart_data = payload.get(chart_key)
         if isinstance(chart_data, dict):
             return chart_type, chart_data
+        if chart_key == "distribution" and isinstance(chart_data, list):
+            return chart_type, normalize_distribution_list(chart_data)
     return chart_type, None
+
+
+def normalize_distribution_list(rows: list[Any]) -> dict | None:
+    bins = [row for row in rows if isinstance(row, dict)]
+    if not bins:
+        return None
+    return {
+        "xAxis": [str(row.get("bin_label") or row.get("bin_index") or "") for row in bins],
+        "baseline": [row.get("baseline_pct") for row in bins],
+        "current": [row.get("current_pct") for row in bins],
+        "unit": "ratio",
+    }
 
 
 def rule_for_metric(row: Any, rules: list[Any]) -> Any | None:
@@ -230,6 +244,7 @@ def serialize_metric_row(row: Any, rules: list[Any], event: Any | None = None) -
         "baseline_value": _value(row, "baseline_value"),
         "delta_value": _value(row, "delta_value"),
         "delta_ratio": _value(row, "delta_ratio"),
+        "sample_count": _value(row, "sample_count"),
         "level": status,
         "matched_rule": getattr(rule, "rule_code", None) if rule else None,
         "dimension_display": format_dimension_display(row),

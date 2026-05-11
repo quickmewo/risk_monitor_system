@@ -34,7 +34,11 @@ def _event_group_key(event) -> tuple:
         event.object_code,
         event.metric_code,
         event.country,
+        event.scene,
+        event.os,
+        event.customer_group,
         event.stat_date,
+        event.granularity,
         event.rule_code,
     )
 

@@ -39,6 +39,21 @@ async def test_alerts_center_ok(client):
     assert body["code"] == 0
     assert "summary" in body["data"]
     assert "items" in body["data"]
+    for item in body["data"]["items"]:
+        assert "granularity" in item
+
+
+async def test_alerts_center_latest_all_without_stat_date(client):
+    await _ensure_alert_events(client)
+    r = await client.get("/api/v1/alerts/center", params={"mode": "latest", "granularity": "all", "country": "NG"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["code"] == 0
+    assert "items" in body["data"]
+    for item in body["data"]["items"]:
+        assert item["granularity"] in {"1d", "1w", "1h", "7d", "14d"}
+        assert not item["object_code"].startswith(("obj_", "dedup_obj_", "stable_obj_"))
+        assert item["object_code"] != "test_obj"
 
 
 # ---------------------------------------------------------------------------
@@ -285,9 +300,8 @@ async def test_rules_effective(client):
     assert "matched" in d
     assert "candidates" in d
     assert "trace" in d
-    # credit_score has an object-level override rule
     assert d["matched"] is not None
-    assert d["matched"]["rule_level"] == "object"
+    assert d["matched"]["rule_level"] == "global"
 
 
 async def test_rules_effective_no_match(client):

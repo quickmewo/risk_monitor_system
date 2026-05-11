@@ -23,10 +23,14 @@ def make_dedup_key(metric_result, rule_code: str) -> str:
     """Stable dedup key based on identifying dimensions + rule_code."""
     parts = [
         str(_get(metric_result, "stat_date", "")),
+        str(_get(metric_result, "granularity", "")),
         str(_get(metric_result, "object_type", "")),
         str(_get(metric_result, "object_code", "")),
         str(_get(metric_result, "metric_code", "")),
         str(_get(metric_result, "country", "")),
+        str(_get(metric_result, "scene", "")),
+        str(_get(metric_result, "os", "")),
+        str(_get(metric_result, "customer_group", "")),
         str(_get(metric_result, "aggregation_level", "")),
         str(_get(metric_result, "app_id", "")),
         str(_get(metric_result, "channel", "")),

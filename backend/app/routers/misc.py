@@ -58,7 +58,7 @@ async def evaluate_run(stat_date: str, granularity: str = "1d"):
     try:
         from evaluator.run_batch import run_batch
         async with AsyncSessionLocal() as session:
-            summary = await run_batch(stat_date, session)
+            summary = await run_batch(stat_date, session, granularity=granularity)
 
         # Count visible (unsuppressed) events
         from sqlalchemy import func
@@ -67,6 +67,7 @@ async def evaluate_run(stat_date: str, granularity: str = "1d"):
             vis_r = await session2.execute(
                 select(func.count()).select_from(AlertEvent).where(
                     AlertEvent.stat_date == stat_date,
+                    AlertEvent.granularity == granularity,
                     AlertEvent.suppressed_by_event_id == None,  # noqa: E711
                 )
             )
@@ -74,6 +75,7 @@ async def evaluate_run(stat_date: str, granularity: str = "1d"):
 
         return ok({
             "event_batch_id": summary["event_batch_id"],
+            "granularity": summary["granularity"],
             "generated_count": summary["alerts_created"],
             "visible_count": visible_count,
             "suppressed_count": summary["alerts_suppressed"],

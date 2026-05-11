@@ -22,9 +22,9 @@ from evaluator.alert_generator import generate_alerts
 from evaluator.suppressor import apply_suppression
 
 
-async def run_batch(stat_date: str, session) -> dict:
+async def run_batch(stat_date: str, session, granularity: str = "1d") -> dict:
     """
-    Run the full evaluation pipeline for a given stat_date.
+    Run the full evaluation pipeline for a given stat_date and granularity.
 
     Returns a summary dict:
       {
@@ -48,9 +48,12 @@ async def run_batch(stat_date: str, session) -> dict:
     )
     rules = list(rules_result.scalars().all())
 
-    # 2. Load MetricResults for stat_date
+    # 2. Load MetricResults for stat_date + granularity
     mr_result = await session.execute(
-        select(MetricResult).where(MetricResult.stat_date == stat_date)
+        select(MetricResult).where(
+            MetricResult.stat_date == stat_date,
+            MetricResult.granularity == granularity,
+        )
     )
     metric_results = list(mr_result.scalars().all())
 
@@ -71,6 +74,7 @@ async def run_batch(stat_date: str, session) -> dict:
 
     return {
         "stat_date": stat_date,
+        "granularity": granularity,
         "event_batch_id": event_batch_id,
         "metric_results_loaded": len(metric_results),
         "rules_loaded": len(rules),
