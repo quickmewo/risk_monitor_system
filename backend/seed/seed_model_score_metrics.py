@@ -12,9 +12,8 @@ Metrics seeded (真实告警指标):
   - top10_lift      : higher_abnormal, P1 > 0.6,  P0 > 1.0
 
 Metrics seeded (展示型指标):
-  - ks, lift, psi, mean, std, skew
+  - ks, psi, mean, std, skew
     本轮不新增 active 告警规则，默认不生成 alert_event
-    lift.current_value 取 top10_lift 的展示值，top10_lift 触发时 Lift 卡通过映射标红
 
 Usage:
   cd backend && python3 seed/seed_model_score_metrics.py
@@ -162,14 +161,6 @@ def ks_value(scope: dict, agg: dict) -> tuple[float, float]:
     return 0.38, 0.38
 
 
-def lift_value(scope: dict, agg: dict) -> tuple[float, float]:
-    """Returns (current_value, baseline_value) for lift.
-    current_value 取 top10_lift 的展示值，实现 lift 与 top10_lift 联动展示。
-    """
-    cv, bv = top10_lift_value(scope, agg)
-    return cv, bv
-
-
 def psi_value(scope: dict, agg: dict) -> tuple[float, float]:
     """Returns (current_value, baseline_value) for psi — normal ≈ 0.01."""
     return 0.01, 0.01
@@ -198,7 +189,6 @@ METRICS = [
     {"metric_code": "top10_lift",         "unit": "value"},
     # 展示型指标（本轮无 active 告警规则，默认不生成 alert_event）
     {"metric_code": "ks",    "unit": "value"},
-    {"metric_code": "lift",  "unit": "value"},   # current_value 取 top10_lift 展示值
     {"metric_code": "psi",   "unit": "value"},
     {"metric_code": "mean",  "unit": "value"},
     {"metric_code": "std",   "unit": "value"},
@@ -263,8 +253,6 @@ async def seed_model_score_metrics(session) -> dict[str, object]:
                     cv, bv = top10_lift_value(scope, agg)
                 elif mc == "ks":
                     cv, bv = ks_value(scope, agg)
-                elif mc == "lift":
-                    cv, bv = lift_value(scope, agg)
                 elif mc == "psi":
                     cv, bv = psi_value(scope, agg)
                 elif mc == "mean":
@@ -287,12 +275,12 @@ async def run_seed():
         await conn.run_sync(Base.metadata.create_all)
     async with AsyncSessionLocal() as session:
         result = await seed_model_score_metrics(session)
-    total_r = await session.execute(
-        select(func.count()).select_from(MetricResult).where(
-            MetricResult.object_code == "score_ng_old"
+        total_r = await session.execute(
+            select(func.count()).select_from(MetricResult).where(
+                MetricResult.object_code == "score_ng_old"
+            )
         )
-    )
-    total = total_r.scalar() or 0
+        total = total_r.scalar() or 0
     print("=== seed_model_score_metrics ===")
     print(f"  inserted: {result['inserted']} rows")
     print(f"  total score_ng_old rows: {total}")

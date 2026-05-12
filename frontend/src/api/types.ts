@@ -15,6 +15,12 @@ export interface AlertCenterSummary {
   p1_count: number
   total_objects: number
   by_object_type: Record<string, number>
+  summary_basis?: 'monitor_target' | string
+  monitor_target_count?: number
+  monitor_target_by_object_type?: Record<string, number>
+  p0_target_count?: number
+  p1_target_count?: number
+  normal_target_count?: number
 }
 
 export interface AlertCenterItem {

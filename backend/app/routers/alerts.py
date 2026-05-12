@@ -18,6 +18,16 @@ from app.services.detail_builder import (
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 
+TEST_OBJECT_FILTERS = (
+    lambda model: [
+        model.object_code != "test_obj",
+        model.object_code.notlike("obj_%"),
+        model.object_code.notlike("dedup_obj_%"),
+        model.object_code.notlike("stable_obj_%"),
+    ]
+)
+
+
 @router.get("/center")
 async def alerts_center(
     stat_date: Optional[str] = None,
@@ -36,10 +46,7 @@ async def alerts_center(
         # base_filters: shared conditions, does NOT include object_type
         base_filters = [
             AlertEvent.suppressed_by_event_id == None,  # noqa: E711
-            AlertEvent.object_code != "test_obj",
-            AlertEvent.object_code.notlike("obj_%"),
-            AlertEvent.object_code.notlike("dedup_obj_%"),
-            AlertEvent.object_code.notlike("stable_obj_%"),
+            *TEST_OBJECT_FILTERS(AlertEvent),
         ]
         if mode == "date":
             if not stat_date:
@@ -75,6 +82,45 @@ async def alerts_center(
 
         total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters))
         total = total_r.scalar() or 0
+
+        target_filters = TEST_OBJECT_FILTERS(MetricResult)
+        if mode == "date" and stat_date:
+            target_filters.append(MetricResult.stat_date == stat_date)
+        if granularity != "all":
+            target_filters.append(MetricResult.granularity == granularity)
+        if country:
+            target_filters.append(MetricResult.country == country)
+
+        monitor_targets_sq = (
+            select(MetricResult.object_type, MetricResult.object_code, MetricResult.metric_code)
+            .where(*target_filters)
+            .distinct()
+            .subquery()
+        )
+        monitor_target_count_r = await db.execute(select(func.count()).select_from(monitor_targets_sq))
+        monitor_target_count = monitor_target_count_r.scalar() or 0
+        monitor_target_type_r = await db.execute(
+            select(monitor_targets_sq.c.object_type, func.count())
+            .select_from(monitor_targets_sq)
+            .group_by(monitor_targets_sq.c.object_type)
+        )
+        monitor_target_by_object_type = {row[0]: row[1] for row in monitor_target_type_r.all()}
+
+        p0_targets_r = await db.execute(
+            select(AlertEvent.object_type, AlertEvent.object_code, AlertEvent.metric_code)
+            .where(*base_filters, AlertEvent.level == "P0")
+            .distinct()
+        )
+        p0_targets = set(p0_targets_r.all())
+        p1_targets_r = await db.execute(
+            select(AlertEvent.object_type, AlertEvent.object_code, AlertEvent.metric_code)
+            .where(*base_filters, AlertEvent.level == "P1")
+            .distinct()
+        )
+        p1_targets = set(p1_targets_r.all()) - p0_targets
+        p0_target_count = len(p0_targets)
+        p1_target_count = len(p1_targets)
+        normal_target_count = max(monitor_target_count - p0_target_count - p1_target_count, 0)
 
         # items: use item_filters = base_filters + object_type (tab 过滤作用于列表)
         item_filters = base_filters.copy()
@@ -117,7 +163,24 @@ async def alerts_center(
                 "granularity": ev.granularity,
             })
 
-        return ok({"summary": {"p0_count": p0_count, "p1_count": p1_count, "total_objects": total_objects, "by_object_type": by_object_type}, "total": total, "page": page, "page_size": page_size, "items": items})
+        return ok({
+            "summary": {
+                "p0_count": p0_count,
+                "p1_count": p1_count,
+                "total_objects": total_objects,
+                "by_object_type": by_object_type,
+                "summary_basis": "monitor_target",
+                "monitor_target_count": monitor_target_count,
+                "monitor_target_by_object_type": monitor_target_by_object_type,
+                "p0_target_count": p0_target_count,
+                "p1_target_count": p1_target_count,
+                "normal_target_count": normal_target_count,
+            },
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": items,
+        })
     except Exception as e:
         return err(str(e))
 

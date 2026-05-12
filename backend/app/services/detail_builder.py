@@ -9,21 +9,24 @@ from evaluator.rule_registry import find_rule_for_result
 
 
 METRIC_ORDER: dict[str, list[str]] = {
-    "feature": ["missing_rate", "psi", "vif"],
-    "model_score": ["auc", "ks", "lift", "psi", "mean", "std", "skew"],
+    "feature": ["psi", "psi_std_4w", "missing_rate", "missing_rate_std_4w", "new_cate_ratio", "lift_deviation", "vif"],
+    "model_score": ["auc_baseline_drop", "auc", "z_score_drift", "top10_lift", "ks", "mean", "std", "skew"],
     "rule": [],
 }
 
 METRIC_LABEL: dict[str, str] = {
-    "missing_rate": "缺失率",
     "psi": "PSI",
+    "psi_std_4w": "PSI波动率",
+    "missing_rate": "缺失率",
+    "missing_rate_std_4w": "缺失率波动率",
+    "new_cate_ratio": "新类别监控",
+    "lift_deviation": "风险对比",
     "vif": "VIF",
+    "auc_baseline_drop": "AUC较基准",
     "auc": "AUC",
-    "auc_baseline_drop": "AUC较基准下降",
     "z_score_drift": "Z-Score Drift",
-    "top10_lift": "Top10 Lift",
+    "top10_lift": "Lift",
     "ks": "KS",
-    "lift": "Lift",
     "mean": "均值 μ",
     "std": "标准差 σ",
     "skew": "Skew",
@@ -33,6 +36,7 @@ METRIC_LABEL: dict[str, str] = {
 
 METRIC_UNIT: dict[str, str] = {
     "missing_rate": "percent",
+    "new_cate_ratio": "percent",
     "hit_rate": "percent",
     "hit_count": "count",
 }
@@ -70,11 +74,11 @@ def _value(obj: Any, attr: str, default=None):
 
 
 def format_metric_value(metric_code: str, value: float | int | None) -> str:
-    """统一格式化函数：除 missing_rate 显示为百分比外，其余保留 4 位小数。"""
+    """统一格式化函数：比例展示指标显示为百分比，其余保留 4 位小数。"""
     if value is None:
         return "—"
     n = float(value)
-    if metric_code == "missing_rate":
+    if metric_code in {"missing_rate", "new_cate_ratio"}:
         return f"{n * 100:.2f}%"
     return f"{n:.4f}"
 
@@ -95,7 +99,7 @@ def format_delta(metric_code: str, delta: float | int | None) -> str:
     if delta is None:
         return ""
     sign = "+" if delta > 0 else ""
-    if metric_code == "missing_rate":
+    if metric_code in {"missing_rate", "new_cate_ratio"}:
         return f"{sign}{format_metric_value(metric_code, delta)} pp"
     return f"{sign}{format_metric_value(metric_code, delta)}"
 
@@ -163,12 +167,8 @@ def rule_for_metric(row: Any, rules: list[Any]) -> Any | None:
     if rule is not None:
         return rule
 
-    # 展示型指标（ks / lift / psi / mean / std / skew）本轮无 active 告警规则，
-    # find_rule_for_result 已排除 direction in {display_only, pending} 的规则，
-    # 因此这些展示型 metric_result 不会匹配到规则，默认 status="normal"，
-    # 不会生成 alert_event。KPI 卡片默认普通展示；
-    # 若真实告警指标（auc / auc_baseline_drop / top10_lift / z_score_drift）触发，
-    # 通过 ALERT_TO_DISPLAY_STATUS 映射让对应展示卡按 P0/P1 状态高亮。
+    # Display-only metrics may still have active display_only rules so the card can
+    # show threshold context, but they do not generate alert_events.
     for candidate in rules:
         if getattr(candidate, "rule_status", None) != "active":
             continue
@@ -248,15 +248,6 @@ def build_kpi_cards(
         if code == event_metric and _value(row, "granularity") == event_granularity:
             rows_by_metric[code] = row
 
-    # Mapping: alert metric_code -> display card metric_code to highlight.
-    # When these alert metrics fire, the corresponding display card should reflect the alert level.
-    ALERT_TO_DISPLAY_STATUS: dict[str, str] = {
-        "auc": "auc",
-        "auc_baseline_drop": "auc",
-        "top10_lift": "lift",
-        "z_score_drift": "mean",
-    }
-
     # Build peer event lookup by metric_code.
     event_by_metric: dict[str, Any] = {}
     for pe in (peer_events or []):
@@ -265,28 +256,14 @@ def build_kpi_cards(
         if existing is None or STATUS_PRIORITY.get(_value(pe, "level"), 0) > STATUS_PRIORITY.get(_value(existing, "level"), 0):
             event_by_metric[mc] = pe
 
-    # Build cascading alert status for display cards.
-    # Keyed by display card metric_code -> highest alert level from mapped alerts.
-    alert_status_by_display_card: dict[str, str] = {}
-    for alert_mc, card_mc in ALERT_TO_DISPLAY_STATUS.items():
-        pe = event_by_metric.get(alert_mc)
-        if pe is None:
-            continue
-        existing_status = alert_status_by_display_card.get(card_mc)
-        if existing_status is None or STATUS_PRIORITY.get(_value(pe, "level"), 0) > STATUS_PRIORITY.get(existing_status, 0):
-            alert_status_by_display_card[card_mc] = _value(pe, "level")
-
     cards = []
     for code in metric_order(object_type):
         row = rows_by_metric.get(code)
         peer = event_by_metric.get(code)
 
-        # Card status: cascade from alert mapping takes priority over own peer event.
-        cascaded = alert_status_by_display_card.get(code)
+        # Card status: real alert metrics highlight their own cards only.
         own_status = _value(peer, "level", "normal") if peer else "normal"
-        if cascaded is not None and STATUS_PRIORITY.get(cascaded, 0) > STATUS_PRIORITY.get(own_status, 0):
-            status = cascaded
-        elif peer is not None:
+        if peer is not None:
             status = own_status
         else:
             status = "normal"

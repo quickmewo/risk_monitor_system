@@ -1,27 +1,10 @@
 <template>
   <div class="page">
     <div class="kpi-row">
-      <div class="kpi-card">
-        <div class="kpi-label">监控对象</div>
-        <div class="kpi-value">{{ summary.total_objects }}</div>
-        <div class="kpi-foot">
-          {{ summaryScopeText }}
-        </div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">异常 P0</div>
-        <div class="kpi-value red">{{ summary.p0_count }}</div>
-        <div class="kpi-foot">当前待处理</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">警告 P1</div>
-        <div class="kpi-value yellow">{{ summary.p1_count }}</div>
-        <div class="kpi-foot">需关注观察</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">已监控预警</div>
-        <div class="kpi-value green">{{ total }}</div>
-        <div class="kpi-foot">{{ centerModeText }}</div>
+      <div v-for="card in summaryCards" :key="card.key" class="kpi-card">
+        <div class="kpi-label">{{ card.label }}</div>
+        <div class="kpi-value" :class="card.tone">{{ card.value }}</div>
+        <div class="kpi-foot" :class="card.footTone">{{ card.foot }}</div>
       </div>
     </div>
 
@@ -44,7 +27,7 @@
       </button>
     </div>
 
-    <div class="main-layout">
+    <div class="main-layout" :style="mainLayoutStyle">
       <div class="left-panel">
         <div class="panel-hd">
           <span class="panel-title">待关注预警</span>
@@ -57,16 +40,16 @@
           </div>
           <div class="type-tabs">
             <button class="type-tab" :class="{ active: objectTypeFilter === '' }" @click="setObjectType('')">
-              全部 <span style="color:#9ca3af">{{ total }}</span>
+              <span class="type-tab-label">全部</span><span class="type-tab-count">{{ total }}</span>
             </button>
             <button class="type-tab" :class="{ active: objectTypeFilter === 'feature' }" @click="setObjectType('feature')">
-              特征 <span style="color:#9ca3af">{{ typeCount('feature') }}</span>
+              <span class="type-tab-label">特征</span><span class="type-tab-count">{{ typeCount('feature') }}</span>
             </button>
             <button class="type-tab" :class="{ active: objectTypeFilter === 'model_score' }" @click="setObjectType('model_score')">
-              模型分 <span style="color:#9ca3af">{{ typeCount('model_score') }}</span>
+              <span class="type-tab-label">模型分</span><span class="type-tab-count">{{ typeCount('model_score') }}</span>
             </button>
             <button class="type-tab" :class="{ active: objectTypeFilter === 'rule' }" @click="setObjectType('rule')">
-              规则 <span style="color:#9ca3af">{{ typeCount('rule') }}</span>
+              <span class="type-tab-label">规则</span><span class="type-tab-count">{{ typeCount('rule') }}</span>
             </button>
           </div>
         </div>
@@ -119,6 +102,16 @@
           </template>
         </div>
       </div>
+
+      <div
+        class="panel-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整预警列表宽度"
+        title="拖动调整预警列表宽度，双击恢复默认"
+        @pointerdown="startResize"
+        @dblclick="resetLeftPanelWidth"
+      ></div>
 
       <div class="right-panel">
         <div v-if="loadError" class="alert-banner">
@@ -260,6 +253,13 @@ const alertChartRef = ref<HTMLDivElement | null>(null)
 let alertChart: echarts.ECharts | null = null
 
 let keywordTimer: ReturnType<typeof setTimeout> | null = null
+const LEFT_WIDTH_STORAGE_KEY = 'alerts.leftPanelWidth'
+const DEFAULT_LEFT_PANEL_WIDTH = 480
+const MIN_LEFT_PANEL_WIDTH = 360
+const MAX_LEFT_PANEL_WIDTH = 680
+const leftPanelWidth = ref(DEFAULT_LEFT_PANEL_WIDTH)
+let resizeStartX = 0
+let resizeStartWidth = DEFAULT_LEFT_PANEL_WIDTH
 
 const alertGroups = computed(() => [
   { level: 'P0', items: items.value.filter((item) => item.level === 'P0') },
@@ -331,6 +331,9 @@ const leftPanelGroups = computed(() => {
 const thresholdDisplay = computed(() => detail.value ? formatThresholdText(detail.value.event.threshold_text, detail.value.matched_rule, detail.value.event.metric_code) : '')
 const reasonDisplay = computed(() => detail.value ? formatReasonText(detail.value) : '')
 const alertKpiCards = computed(() => detail.value ? buildAlertKpiCards(detail.value) : [])
+const mainLayoutStyle = computed(() => ({
+  '--alerts-left-width': `${leftPanelWidth.value}px`,
+}))
 const alertChartTitle = computed(() => {
   const chartType = detail.value?.chart_type
   if (chartType === 'group_compare') return '各分组命中率对比'
@@ -340,11 +343,26 @@ const alertChartTitle = computed(() => {
   return '分布对比 — 当前日期 vs 基线'
 })
 const granularityLabel = computed(() => granularityFilterLabel(granularity.value))
-const centerModeText = computed(() => mode.value === 'latest' ? '最新可见预警' : `${granularityLabel.value}口径`)
-const summaryScopeText = computed(() => granularity.value === '1w'
-  ? `特征 ${summary.value.by_object_type.feature || 0} · 自然周 PSI`
-  : `特征 ${summary.value.by_object_type.feature || 0} · 模型 ${summary.value.by_object_type.model_score || 0} · 规则 ${summary.value.by_object_type.rule || 0}`
-)
+const summaryCards = computed(() => {
+  const targetByType = summary.value.monitor_target_by_object_type || {}
+  const monitorTargetCount = summary.value.monitor_target_count ?? summary.value.total_objects
+  const p0TargetCount = summary.value.p0_target_count ?? summary.value.p0_count
+  const p1TargetCount = summary.value.p1_target_count ?? summary.value.p1_count
+  const normalTargetCount = summary.value.normal_target_count ?? Math.max(monitorTargetCount - p0TargetCount - p1TargetCount, 0)
+  return [
+    {
+      key: 'target',
+      label: '监控目标',
+      value: monitorTargetCount,
+      foot: `特征 ${targetByType.feature || 0} · 模型 ${targetByType.model_score || 0} · 规则 ${targetByType.rule || 0}`,
+      tone: '',
+      footTone: '',
+    },
+    { key: 'p0', label: '🔴 异常（P0）', value: p0TargetCount, foot: '当前异常', tone: 'red', footTone: '' },
+    { key: 'p1', label: '🟡 警告（P1）', value: p1TargetCount, foot: '需关注观察', tone: 'yellow', footTone: '' },
+    { key: 'normal', label: '🟢 正常', value: normalTargetCount, foot: '当前正常', tone: 'green', footTone: '' },
+  ]
+})
 const currentLegendLabel = computed(() => {
   const wi = detail.value?.window_info
   if (wi?.current_window && wi?.baseline_window) return '当前窗口'
@@ -435,8 +453,9 @@ function formatValue(value: number | null | undefined, metricCode?: string): str
   if (value === null || value === undefined) return '—'
   const n = Number(value)
   if (!Number.isFinite(n)) return '—'
-  if (metricCode === 'missing_rate') {
-    return `${n.toFixed(2)}%`
+  if (metricCode === 'missing_rate' || metricCode === 'new_cate_ratio') {
+    const pct = Math.abs(n) <= 1 ? n * 100 : n
+    return `${pct.toFixed(2)}%`
   }
   return n.toFixed(4)
 }
@@ -643,14 +662,20 @@ function hasEngineeringToken(reason: string) {
 
 function metricLabel(metricCode: string | null | undefined) {
   const map: Record<string, string> = {
-    missing_rate: '缺失率',
     psi: 'PSI',
+    psi_std_4w: 'PSI波动率',
+    missing_rate: '缺失率',
+    missing_rate_std_4w: '缺失率波动率',
+    new_cate_ratio: '新类别监控',
+    lift_deviation: '风险对比',
     vif: 'VIF',
+    auc_baseline_drop: 'AUC较基准',
     auc: 'AUC',
+    z_score_drift: 'Z-Score Drift',
+    top10_lift: 'Lift',
     ks: 'KS',
-    lift: 'Lift',
-    mean: '均值',
-    std: '标准差',
+    mean: '均值 μ',
+    std: '标准差 σ',
     skew: 'Skew',
     hit_rate: '命中率',
     hit_count: '命中笔数',
@@ -756,6 +781,39 @@ function handleResize() {
   if (alertChart) alertChart.resize()
 }
 
+function clampLeftPanelWidth(value: number) {
+  return Math.min(MAX_LEFT_PANEL_WIDTH, Math.max(MIN_LEFT_PANEL_WIDTH, Math.round(value)))
+}
+
+function setLeftPanelWidth(value: number, persist = true) {
+  leftPanelWidth.value = clampLeftPanelWidth(value)
+  if (persist) window.localStorage.setItem(LEFT_WIDTH_STORAGE_KEY, String(leftPanelWidth.value))
+  nextTick(handleResize)
+}
+
+function startResize(event: PointerEvent) {
+  resizeStartX = event.clientX
+  resizeStartWidth = leftPanelWidth.value
+  document.body.classList.add('is-resizing-panel')
+  window.addEventListener('pointermove', handlePanelResize)
+  window.addEventListener('pointerup', stopPanelResize)
+}
+
+function handlePanelResize(event: PointerEvent) {
+  setLeftPanelWidth(resizeStartWidth + event.clientX - resizeStartX, false)
+}
+
+function stopPanelResize() {
+  window.removeEventListener('pointermove', handlePanelResize)
+  window.removeEventListener('pointerup', stopPanelResize)
+  document.body.classList.remove('is-resizing-panel')
+  window.localStorage.setItem(LEFT_WIDTH_STORAGE_KEY, String(leftPanelWidth.value))
+}
+
+function resetLeftPanelWidth() {
+  setLeftPanelWidth(DEFAULT_LEFT_PANEL_WIDTH)
+}
+
 async function loadCenter() {
   loadError.value = null
   loading.value = true
@@ -843,12 +901,17 @@ function goToQuery(objectType: string, objectCode: string) {
 }
 
 onMounted(() => {
+  const savedWidth = Number(window.localStorage.getItem(LEFT_WIDTH_STORAGE_KEY))
+  if (Number.isFinite(savedWidth)) setLeftPanelWidth(savedWidth, false)
   window.addEventListener('resize', handleResize)
   loadCenter()
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  window.removeEventListener('pointermove', handlePanelResize)
+  window.removeEventListener('pointerup', stopPanelResize)
+  document.body.classList.remove('is-resizing-panel')
   if (alertChart) {
     alertChart.dispose()
     alertChart = null

@@ -301,10 +301,11 @@ interface SelectOption {
 const trendMetricOptions = computed<SelectOption[]>(() => {
   const type = detail.value?.object.object_type
   if (type === 'model_score') return [
+    { value: 'auc_baseline_drop', label: 'AUC较基准' },
     { value: 'auc', label: 'AUC' },
+    { value: 'z_score_drift', label: 'Z-Score Drift' },
+    { value: 'top10_lift', label: 'Lift' },
     { value: 'ks', label: 'KS' },
-    { value: 'lift', label: 'Lift' },
-    { value: 'psi', label: 'PSI' },
     { value: 'mean', label: '均值 μ' },
     { value: 'std', label: '标准差 σ' },
     { value: 'skew', label: 'Skew' },
@@ -314,8 +315,12 @@ const trendMetricOptions = computed<SelectOption[]>(() => {
     { value: 'hit_count', label: '命中笔数' },
   ]
   return [
-    { value: 'missing_rate', label: '缺失率' },
     { value: 'psi', label: 'PSI' },
+    { value: 'psi_std_4w', label: 'PSI波动率' },
+    { value: 'missing_rate', label: '缺失率' },
+    { value: 'missing_rate_std_4w', label: '缺失率波动率' },
+    { value: 'new_cate_ratio', label: '新类别监控' },
+    { value: 'lift_deviation', label: '风险对比' },
     { value: 'vif', label: 'VIF' },
   ]
 })
@@ -672,13 +677,17 @@ function buildQueryKpiCards(objectDetail: ObjectDetailResponse) {
   }
   if (type === 'model_score') {
     const rows = [
-      ['auc', 'AUC'], ['ks', 'KS'], ['lift', 'Lift'], ['psi', 'PSI'], ['mean', '均值 μ'], ['std', '标准差 σ'], ['skew', 'Skew'],
+      ['auc_baseline_drop', 'AUC较基准'], ['auc', 'AUC'], ['z_score_drift', 'Z-Score Drift'], ['top10_lift', 'Lift'], ['ks', 'KS'], ['mean', '均值 μ'], ['std', '标准差 σ'], ['skew', 'Skew'],
     ]
     return rows.map(([code, label]) => ({ label, value: formatValue(firstMetricValue([code])), status: firstMetricStatus([code]), sub: '' }))
   }
   const rows = [
-    { codes: ['missing_rate', 'missingRate'], label: '缺失率', formatter: formatPercent },
     { codes: ['psi'], label: 'PSI', formatter: formatValue },
+    { codes: ['psi_std_4w'], label: 'PSI波动率', formatter: formatValue },
+    { codes: ['missing_rate', 'missingRate'], label: '缺失率', formatter: formatPercent },
+    { codes: ['missing_rate_std_4w'], label: '缺失率波动率', formatter: formatValue },
+    { codes: ['new_cate_ratio'], label: '新类别监控', formatter: formatPercent },
+    { codes: ['lift_deviation'], label: '风险对比', formatter: formatValue },
     { codes: ['vif'], label: 'VIF', formatter: formatValue },
   ]
   return rows.map((row) => ({ label: row.label, value: row.formatter(firstMetricValue(row.codes)), status: firstMetricStatus(row.codes), sub: '' }))
