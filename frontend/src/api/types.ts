@@ -85,6 +85,7 @@ export interface KpiCard {
   metric_code: string
   value: number | null
   display_value: string
+  granularity?: string | null
   baseline?: number | null
   baseline_display?: string
   delta?: number | null
@@ -92,6 +93,7 @@ export interface KpiCard {
   threshold_text?: string
   status?: string
   unit?: string
+  window_info?: WindowInfo | null
 }
 
 export interface DistributionPayload {
@@ -122,6 +124,13 @@ export interface DetailMetric {
   dimension_display?: string
 }
 
+export interface ActiveMetricAlert {
+  metric_code: string
+  granularity: string | null
+  level: string
+  event_id: number
+}
+
 export interface AlertDetailResponse {
   event: AlertDetailEvent
   matched_rule: MatchedRule | null
@@ -129,6 +138,7 @@ export interface AlertDetailResponse {
   reason_struct: Record<string, unknown> | null
   sibling_metrics?: DetailMetric[]
   kpi_cards?: KpiCard[]
+  active_metric_alerts?: ActiveMetricAlert[]
   distribution?: DistributionPayload | null
   chart_type?: 'distribution' | 'group_compare' | 'score_distribution' | string | null
   window_info?: WindowInfo | null
@@ -194,6 +204,17 @@ export interface ObjectListResponse {
 }
 
 export type KpiCardItem = KpiCard
+
+/* ============================================================
+   Frontend-only Display Types (not from API)
+   ============================================================ */
+export interface AlertGroupItem {
+  object_type: string
+  object_code: string
+  metric_code: string
+  group_level: 'P0' | 'P1' | 'other'
+  events: AlertCenterItem[]
+}
 
 export interface LatestMetric {
   metric_code: string

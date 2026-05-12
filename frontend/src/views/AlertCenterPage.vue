@@ -75,44 +75,45 @@
         <div class="target-list">
           <div v-if="loading" class="q-list-empty">加载中...</div>
           <div v-else-if="items.length === 0" class="q-list-empty">
-            暂无预警。若刚初始化数据库，请点击右侧“重新评估”生成 alert_event。
+            暂无预警。若刚初始化数据库，请点击右侧"重新评估"生成 alert_event。
           </div>
           <template v-else>
-            <template v-for="group in alertGroups" :key="group.level">
-              <div v-if="group.items.length" class="tg-label" :data-lv="groupTone(group.level)">
-                <span class="tg-label-dot" :class="levelDotClass(group.level)"></span>
-                {{ levelSectionText(group.level) }}
+            <template v-for="section in leftPanelGroups" :key="section.level">
+              <div v-if="section.groups.length" class="tg-label" :data-lv="groupTone(section.level)">
+                <span class="tg-label-dot" :class="levelDotClass(section.level)"></span>
+                {{ levelSectionText(section.level) }}
               </div>
               <div
-                v-for="item in group.items"
-                :key="item.event_id"
+                v-for="grp in section.groups"
+                :key="`${grp.object_type}::${grp.object_code}::${grp.metric_code}`"
                 class="tg-group"
-                :data-type="item.object_type"
-                :data-severity="groupTone(item.level)"
+                :data-type="grp.object_type"
+                :data-severity="groupTone(grp.group_level)"
               >
                 <div class="tg-group-hd">
-                  <div class="dot" :class="levelDotClass(item.level)"></div>
+                  <div class="dot" :class="levelDotClass(grp.group_level)"></div>
                   <div>
-                    <div class="tg-group-name">{{ item.object_name || item.object_code }}</div>
+                    <div class="tg-group-name">{{ grp.object_code }}</div>
                     <div class="tg-group-type">
-                      {{ objectTypeLabel(item.object_type) }} · {{ metricDisplayLabel(item) }} · {{ granularityItemLabel(item.granularity) }}
+                      {{ objectTypeLabel(grp.object_type) }} · {{ leftMetricLabel(grp.metric_code) }}
                     </div>
                   </div>
                 </div>
                 <div
+                  v-for="ev in grp.events"
+                  :key="ev.event_id"
                   class="tg-sub"
-                  :class="{ active: selectedEventId === item.event_id }"
-                  @click="selectAlert(item)"
+                  :class="{ active: selectedEventId === ev.event_id }"
+                  @click="selectAlert(ev)"
                 >
                   <div class="dim-tags">
                     <span
-                      v-for="tag in buildDimensionTags(item)"
+                      v-for="tag in buildLeftListDimensionTags(ev)"
                       :key="`${tag.type}-${tag.label}`"
                       class="dtag"
-                      :class="[tag.type, { hl: selectedEventId === item.event_id }]"
+                      :class="[tag.type, { hl: selectedEventId === ev.event_id }]"
                     >{{ tag.label }}</span>
                   </div>
-                  <div class="sub-metric" :class="groupTone(item.level)">{{ formatValue(item.current_value) }}</div>
                 </div>
               </div>
             </template>
@@ -181,7 +182,6 @@
             class="summary-row"
             :class="{
               'feature-kpi-row': detail.event.object_type === 'feature',
-              'weekly-kpi-row': isWeeklyPsi(detail.event),
               'model-kpi-row': detail.event.object_type === 'model_score'
             }"
           >
@@ -207,7 +207,7 @@
             </template>
           </div>
 
-          <div class="chart-panel">
+          <div v-if="hasDistributionData" class="chart-panel">
             <div class="chart-ph">
               <span class="chart-title">{{ alertChartTitle }}</span>
              <div class="chart-legend">
@@ -217,13 +217,12 @@
             </div>
             <div ref="alertChartRef" style="width:100%;height:220px"></div>
           </div>
-
-          <div v-if="isWeeklyPsi(detail.event)" class="chart-panel trend-empty-panel">
+          <div v-else class="chart-panel">
             <div class="chart-ph">
-              <span class="chart-title">自然周 PSI 趋势</span>
+              <span class="chart-title">{{ alertChartTitle }}</span>
             </div>
             <div class="chart-empty">
-              暂无足够自然周历史趋势，后续将随周度指标沉淀展示。
+              {{ noDistributionText }}
             </div>
           </div>
 
@@ -238,7 +237,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getAlertCenter, getAlertDetail } from '../api/alerts'
-import type { AlertCenterItem, AlertCenterSummary, AlertDetailEvent, AlertDetailResponse, AlertDimensions, DistributionPayload, KpiCard } from '../api/types'
+import type { AlertCenterItem, AlertCenterSummary, AlertDetailEvent, AlertDetailResponse, AlertDimensions, AlertGroupItem, KpiCard } from '../api/types'
 
 const SEED_DATE = '2025-05-07'
 const CURRENT_COUNTRY = 'NG'
@@ -268,14 +267,77 @@ const alertGroups = computed(() => [
   { level: 'P1', items: items.value.filter((item) => item.level === 'P1') },
   { level: 'other', items: items.value.filter((item) => item.level !== 'P0' && item.level !== 'P1') },
 ])
+
+function severityRank(level: string) {
+  if (level === 'P0') return 0
+  if (level === 'P1') return 1
+  return 2
+}
+
+function groupLevelRank(level: string) {
+  if (level === 'P0') return 0
+  if (level === 'P1') return 1
+  return 2
+}
+
+function dimSortKey(item: AlertCenterItem) {
+  const d = item.dimensions
+  return [d.app_id, d.channel, d.customer_group].join('|')
+}
+
+const leftPanelGroups = computed(() => {
+  // Group: object_type + object_code + metric_code
+  const map = new Map<string, AlertGroupItem>()
+  for (const ev of items.value) {
+    const key = `${ev.object_type}::${ev.object_code}::${ev.metric_code}`
+    if (!map.has(key)) {
+      map.set(key, {
+        object_type: ev.object_type,
+        object_code: ev.object_code,
+        metric_code: ev.metric_code,
+        group_level: ev.level as 'P0' | 'P1' | 'other',
+        events: [],
+      })
+    }
+    const group = map.get(key)!
+    // update group_level to highest level in group
+    if (groupLevelRank(ev.level) < groupLevelRank(group.group_level)) {
+      group.group_level = ev.level as 'P0' | 'P1' | 'other'
+    }
+    group.events.push(ev)
+  }
+
+  // Sort events within each group
+  for (const group of map.values()) {
+    group.events.sort((a, b) => dimSortKey(a).localeCompare(dimSortKey(b)))
+  }
+
+  const groups = Array.from(map.values())
+
+  // Sort groups: P0 first, then P1, then other; within each section: object_code A-Z, metric_code A-Z
+  groups.sort((a, b) => {
+    const sectionDiff = groupLevelRank(a.group_level) - groupLevelRank(b.group_level)
+    if (sectionDiff !== 0) return sectionDiff
+    const objectDiff = a.object_code.localeCompare(b.object_code)
+    if (objectDiff !== 0) return objectDiff
+    return a.metric_code.localeCompare(b.metric_code)
+  })
+
+  return [
+    { level: 'P0', groups: groups.filter((g) => g.group_level === 'P0') },
+    { level: 'P1', groups: groups.filter((g) => g.group_level === 'P1') },
+    { level: 'other', groups: groups.filter((g) => g.group_level === 'other') },
+  ]
+})
 const thresholdDisplay = computed(() => detail.value ? formatThresholdText(detail.value.event.threshold_text, detail.value.matched_rule) : '')
 const reasonDisplay = computed(() => detail.value ? formatReasonText(detail.value) : '')
 const alertKpiCards = computed(() => detail.value ? buildAlertKpiCards(detail.value) : [])
 const alertChartTitle = computed(() => {
-  if (detail.value && isWeeklyPsi(detail.value.event)) return '当前自然周 vs 基准自然周分布'
   const chartType = detail.value?.chart_type
   if (chartType === 'group_compare') return '各分组命中率对比'
   if (chartType === 'score_distribution') return '模型分分布对比 — 当前日期 vs 基线'
+  const wi = detail.value?.window_info
+  if (wi?.current_window && wi?.baseline_window) return '当前窗口 vs 基准窗口分布'
   return '分布对比 — 当前日期 vs 基线'
 })
 const granularityLabel = computed(() => granularityFilterLabel(granularity.value))
@@ -286,10 +348,28 @@ const summaryScopeText = computed(() => granularity.value === '1w'
 )
 const dateInfoText = computed(() => mode.value === 'latest' ? '最新可见预警' : `${granularityLabel.value}预警`)
 const baselineInfoText = computed(() => granularity.value === '1w' ? '最近两个完整自然周对比' : '不同频率统一展示')
-const currentLegendLabel = computed(() => detail.value?.event.granularity === '1w' ? '当前自然周' : '当前')
-const baselineLegendLabel = computed(() => detail.value?.event.granularity === '1w' ? '基准自然周' : '基线')
+const currentLegendLabel = computed(() => {
+  const wi = detail.value?.window_info
+  if (wi?.current_window && wi?.baseline_window) return '当前窗口'
+  return '当前'
+})
+const baselineLegendLabel = computed(() => {
+  const wi = detail.value?.window_info
+  if (wi?.current_window && wi?.baseline_window) return '基准窗口'
+  return '基线'
+})
 const currentWindowText = computed(() => formatWindowText(detail.value?.window_info?.current_window))
 const baselineWindowText = computed(() => formatWindowText(detail.value?.window_info?.baseline_window))
+const hasDistributionData = computed(() => {
+  const d = detail.value?.distribution
+  return Boolean(d?.xAxis?.length && d.current?.length && d.baseline?.length)
+})
+const noDistributionText = computed(() => {
+  const mc = detail.value?.event.metric_code
+  if (mc === 'missing_rate') return '该指标为比例型数据质量指标，暂无分布对比图。'
+  if (mc === 'vif') return '该指标为多重共线性诊断指标，暂无分布对比图。'
+  return '当前焦点指标暂无分布对比数据。'
+})
 
 function typeCount(type: string) {
   return summary.value.by_object_type[type] || items.value.filter((item) => item.object_type === type).length
@@ -405,6 +485,18 @@ function buildDimensionTags(row: AlertCenterItem | AlertDetailEvent): DimensionT
   return tags
 }
 
+function buildLeftListDimensionTags(row: AlertCenterItem): DimensionTag[] {
+  const d = row.dimensions
+  const tags: DimensionTag[] = []
+  // Fixed order: scene → os → customer_group → app_id → channel
+  pushTag(tags, d.scene, 'scope', '全部场景')
+  pushTag(tags, d.os, 'scope', '全部系统')
+  pushTag(tags, d.customer_group, 'scope', '全部客群', customerGroupLabel)
+  pushTag(tags, d.app_id, 'locate', '全部 App', (value) => `App ${normalizeDimValue(value)}`)
+  pushTag(tags, d.channel, 'locate', '全部渠道')
+  return tags
+}
+
 function customerGroupLabel(value: string) {
   const map: Record<string, string> = {
     old: '老客',
@@ -433,12 +525,6 @@ function demoPriority(item: AlertCenterItem) {
 function metricPriority(item: AlertCenterItem) {
   if (item.object_type === 'feature' && item.metric_code === 'psi') return 0
   return 1
-}
-
-function severityRank(level: string) {
-  if (level === 'P0') return 0
-  if (level === 'P1') return 1
-  return 2
 }
 
 function aggregationRank(item: AlertCenterItem) {
@@ -526,16 +612,25 @@ function cleanReason(reason: string | null | undefined) {
 function formatReasonText(alertDetail: AlertDetailResponse) {
   const ev = alertDetail.event
   if (ev.reason_text && !hasEngineeringToken(ev.reason_text)) return ev.reason_text
-  if (isWeeklyPsi(ev)) {
-    const value = formatFixed(ev.current_value)
-    if (ev.level === 'P0') return `P0异常：自然周 PSI 当前值 ${value}，超过 P0 阈值 0.300；基于最近两个完整自然周分布对比计算。`
-    if (ev.level === 'P1') return `P1预警：自然周 PSI 当前值 ${value}，超过 P1 阈值 0.200；基于最近两个完整自然周分布对比计算。`
-  }
+  // Build a generic reason text from event data + matched_rule + window_info.
   const threshold = thresholdDisplay.value
-  if (threshold && ev.current_value !== null && ev.current_value !== undefined) {
-    return `${levelBadgeText(ev.level)}：${metricLabel(ev.metric_code)} 当前值 ${formatValue(ev.current_value)} 已触发预警，${threshold}。`
+  const value = ev.current_value !== null && ev.current_value !== undefined ? formatValue(ev.current_value) : null
+  if (threshold && value) {
+    const baselineDesc = baselineCaptionFromRule(alertDetail)
+    return `${levelBadgeText(ev.level)}：${metricLabel(ev.metric_code)} 当前值 ${value} 已触发预警，${threshold}。${baselineDesc}`
   }
   return cleanReason(ev.reason_text)
+}
+
+function baselineCaptionFromRule(alertDetail: AlertDetailResponse): string {
+  const rule = alertDetail.matched_rule
+  const wi = alertDetail.window_info
+  if (wi?.current_window && wi?.baseline_window) {
+    return `基于当前窗口与基准窗口对比计算。`
+  }
+  if (rule?.baseline_type === 'last_two_natural_weeks') return '基于最近两个完整自然周对比计算。'
+  if (rule?.baseline_type === 'last_1d') return '基于最近一天计算。'
+  return ''
 }
 
 function hasEngineeringToken(reason: string) {
@@ -560,6 +655,10 @@ function metricLabel(metricCode: string | null | undefined) {
   return metricCode ? (map[metricCode] || metricCode.toUpperCase()) : '指标'
 }
 
+function leftMetricLabel(metricCode: string | null | undefined) {
+  return metricLabel(metricCode)
+}
+
 function metricDisplayLabel(item: AlertCenterItem | AlertDetailEvent) {
   if (isWeeklyPsi(item)) return '自然周 PSI'
   return metricLabel(item.metric_code)
@@ -576,30 +675,21 @@ function cardStatus(status: string | undefined) {
 }
 
 function buildAlertKpiCards(alertDetail: AlertDetailResponse) {
-  if (isWeeklyPsi(alertDetail.event)) return buildWeeklyPsiKpiCards(alertDetail)
   const cards = alertDetail.kpi_cards || []
   if (hasUsefulKpiCards(cards)) {
-    return cards.map((card: KpiCard) => ({
-      label: card.label,
-      value: card.display_value || formatValue(card.value),
-      status: cardStatus(card.status),
-      sub: card.delta_display || card.threshold_text || '',
-    }))
+    return cards.map((card: KpiCard) => {
+      const granLabel = card.granularity ? granularityItemLabel(card.granularity) : ''
+      let sub = card.delta_display || card.threshold_text || ''
+      if (granLabel) sub = sub ? `${granLabel} · ${sub}` : granLabel
+      return {
+        label: card.label,
+        value: card.display_value || formatValue(card.value),
+        status: cardStatus(card.status),
+        sub,
+      }
+    })
   }
   return buildFallbackKpiCards(alertDetail)
-}
-
-function buildWeeklyPsiKpiCards(alertDetail: AlertDetailResponse) {
-  const ev = alertDetail.event
-  const metric = alertDetail.sibling_metrics?.find((row) => row.metric_code === ev.metric_code)
-  const p1 = alertDetail.matched_rule?.p1_threshold ?? 0.2
-  const p0 = alertDetail.matched_rule?.p0_threshold ?? 0.3
-  return [
-    { label: '自然周 PSI', value: formatFixed(ev.current_value), status: ev.level, sub: '最近两个完整自然周对比' },
-    { label: 'P1 阈值', value: formatFixed(p1), status: 'P1', sub: '超过后进入预警' },
-    { label: 'P0 阈值', value: formatFixed(p0), status: 'P0', sub: '超过后进入异常' },
-    { label: '样本量', value: formatInteger(metric?.sample_count), status: 'normal', sub: '当前自然周样本' },
-  ]
 }
 
 function hasUsefulKpiCards(cards: KpiCard[] | undefined) {
@@ -623,30 +713,20 @@ function buildFallbackKpiCards(alertDetail: AlertDetailResponse) {
 function renderAlertChart() {
   if (!alertChartRef.value || !detail.value) return
   if (alertChart) alertChart.dispose()
+  const d = detail.value.distribution
+  if (!d?.xAxis?.length || !d.current?.length || !d.baseline?.length) return
   alertChart = echarts.init(alertChartRef.value)
-  const payload = chartPayload(detail.value.distribution, detail.value.chart_type)
   alertChart.setOption({
     tooltip: { trigger: 'axis' },
     legend: { top: 0, right: 0, textStyle: { color: '#5a6280', fontSize: 12 } },
     grid: { left: 42, right: 20, top: 30, bottom: 28 },
-    xAxis: { type: 'category', data: payload.xAxis, axisLabel: { color: '#9ca3af', fontSize: 11 }, splitLine: { show: false } },
+    xAxis: { type: 'category', data: d.xAxis, axisLabel: { color: '#9ca3af', fontSize: 11 }, splitLine: { show: false } },
     yAxis: { type: 'value', axisLabel: { color: '#9ca3af', fontSize: 11 }, splitLine: { lineStyle: { color: '#e2e6f0' } } },
     series: [
-      { name: '基线', type: 'bar', data: payload.baseline, itemStyle: { color: 'rgba(180,190,210,.55)' }, barGap: '-20%' },
-      { name: '当前', type: 'bar', data: payload.current, itemStyle: { color: 'rgba(59,111,240,.75)' } },
+      { name: '基线', type: 'bar', data: d.baseline, itemStyle: { color: 'rgba(180,190,210,.55)' }, barGap: '-20%' },
+      { name: '当前', type: 'bar', data: d.current, itemStyle: { color: 'rgba(59,111,240,.75)' } },
     ],
   })
-}
-
-function chartPayload(payload: DistributionPayload | null | undefined, chartType?: string | null): DistributionPayload {
-  if (payload?.xAxis?.length && payload.current?.length && payload.baseline?.length) return payload
-  if (chartType === 'group_compare') {
-    return { xAxis: ['G1', 'G2', 'G3', 'G4'], baseline: [6.5, 8.0, 4.2, 9.5], current: [24.0, 38.0, 15.1, 41.0], unit: '%' }
-  }
-  if (chartType === 'score_distribution') {
-    return { xAxis: ['300-350', '350-400', '400-450', '450-500', '500-550', '550-600', '600-650', '650-700', '700-750'], baseline: [1.0, 2.5, 5.8, 9.6, 16.0, 22.5, 20.0, 14.0, 8.6], current: [1.5, 3.2, 7.1, 12.3, 18.0, 24.0, 18.5, 10.2, 5.2], unit: '%' }
-  }
-  return { xAxis: ['460', '490', '515', '535', '550', '562', '572', '582', '591', '600', '609', '618', '628', '640', '654', '668', '685', '705', '730', '760'], current: [0.5, 0.8, 1.0, 1.9, 3.3, 4.9, 6.2, 7.4, 7.9, 8.2, 8.4, 8.1, 7.6, 7.0, 6.2, 5.4, 4.5, 3.6, 2.8, 2.1], baseline: [0.6, 0.9, 1.5, 2.8, 4.5, 5.8, 7.2, 7.8, 8.1, 8.4, 8.0, 7.2, 6.5, 5.6, 4.8, 3.9, 3.1, 2.3, 1.6, 1.0], unit: '%' }
 }
 
 function isWeeklyPsi(event: AlertDetailEvent | AlertCenterItem) {
@@ -654,7 +734,10 @@ function isWeeklyPsi(event: AlertDetailEvent | AlertCenterItem) {
 }
 
 function baselineCaption(event: AlertDetailEvent) {
-  if (isWeeklyPsi(event)) return '最近两个完整自然周对比'
+  const rule = detail.value?.matched_rule
+  if (rule?.baseline_type === 'last_two_natural_weeks') return '最近两个完整自然周对比'
+  if (rule?.baseline_type === 'last_1d') return '基于最近一天计算'
+  if (rule?.baseline_type === 'historical_baseline') return '历史基线对比'
   return '配置基线：近30天'
 }
 

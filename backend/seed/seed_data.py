@@ -263,226 +263,29 @@ def _trend_rows(object_type, object_code, metric_code, country, start_value, end
     return rows
 
 
-METRIC_RESULTS = [
-    # Scenario 1: credit_score PSI triggers P0, with sibling feature metrics.
-    _mr("feature", "credit_score", "missing_rate", "NG",
-        "ALL", "ALL", "ALL", 0.006, baseline_value=0.050, delta_ratio=-0.88,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-    _mr("feature", "credit_score", "psi", "NG",
-        "ALL", "ALL", "ALL", 0.28, baseline_value=0.10, delta_ratio=1.80,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-    _mr("feature", "credit_score", "vif", "NG",
-        "ALL", "ALL", "ALL", 2.1, baseline_value=2.0, delta_ratio=0.05),
-    _mr("feature", "credit_score", "missing_rate", "NG",
-        "app_id", "app_174", "ALL", 0.011, baseline_value=0.050, delta_ratio=-0.78),
-    _mr("feature", "credit_score", "psi", "NG",
-        "app_id", "app_174", "ALL", 0.31, baseline_value=0.10, delta_ratio=2.10,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-    _mr("feature", "credit_score", "vif", "NG",
-        "app_id", "app_174", "ALL", 2.4, baseline_value=2.0, delta_ratio=0.20),
-    _mr("feature", "credit_score", "missing_rate", "NG",
-        "app_id+channel", "app_174", "GG", 0.014, baseline_value=0.050, delta_ratio=-0.72),
-    _mr("feature", "credit_score", "psi", "NG",
-        "app_id+channel", "app_174", "GG", 0.35, baseline_value=0.10, delta_ratio=2.50,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-    _mr("feature", "credit_score", "vif", "NG",
-        "app_id+channel", "app_174", "GG", 2.7, baseline_value=2.0, delta_ratio=0.35),
-
-    # Scenario 2: income_level missing_rate triggers P1.
-    _mr("feature", "income_level", "missing_rate", "ID",
-        "ALL", "ALL", "ALL", 0.08, baseline_value=0.05, delta_ratio=0.60,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-
-    # Scenario 3: score_ng_old AUC triggers P0, with full model score KPI set.
-    _mr("model_score", "score_ng_old", "auc", "NG",
-        "ALL", "ALL", "ALL", 0.69, baseline_value=0.76, delta_ratio=-0.0921,
-        extra_json=_extra(score_distribution=MODEL_SCORE_DISTRIBUTION)),
-    _mr("model_score", "score_ng_old", "ks", "NG",
-        "ALL", "ALL", "ALL", 0.34, baseline_value=0.36, delta_ratio=-0.0556),
-    _mr("model_score", "score_ng_old", "lift", "NG",
-        "ALL", "ALL", "ALL", 2.8, baseline_value=3.1, delta_ratio=-0.0968),
-    _mr("model_score", "score_ng_old", "psi", "NG",
-        "ALL", "ALL", "ALL", 0.17, baseline_value=0.08, delta_ratio=1.125,
-        extra_json=_extra(score_distribution=MODEL_SCORE_DISTRIBUTION)),
-    _mr("model_score", "score_ng_old", "mean", "NG",
-        "ALL", "ALL", "ALL", 520.3, baseline_value=548.0, delta_ratio=-0.0505),
-    _mr("model_score", "score_ng_old", "std", "NG",
-        "ALL", "ALL", "ALL", 85.2, baseline_value=82.0, delta_ratio=0.0390),
-    _mr("model_score", "score_ng_old", "skew", "NG",
-        "ALL", "ALL", "ALL", 0.32, baseline_value=0.18, delta_ratio=0.7778),
-    _mr("model_score", "score_ng_old", "auc", "NG",
-        "app_id", "app_174", "ALL", 0.71, baseline_value=0.76, delta_ratio=-0.0658,
-        extra_json=_extra(score_distribution=MODEL_SCORE_DISTRIBUTION)),
-    _mr("model_score", "score_ng_old", "ks", "NG",
-        "app_id", "app_174", "ALL", 0.33, baseline_value=0.36, delta_ratio=-0.0833),
-    _mr("model_score", "score_ng_old", "lift", "NG",
-        "app_id", "app_174", "ALL", 2.7, baseline_value=3.1, delta_ratio=-0.1290),
-    _mr("model_score", "score_ng_old", "psi", "NG",
-        "app_id", "app_174", "ALL", 0.15, baseline_value=0.08, delta_ratio=0.8750),
-    _mr("model_score", "score_ng_old", "mean", "NG",
-        "app_id", "app_174", "ALL", 516.8, baseline_value=548.0, delta_ratio=-0.0569),
-    _mr("model_score", "score_ng_old", "std", "NG",
-        "app_id", "app_174", "ALL", 87.6, baseline_value=82.0, delta_ratio=0.0683),
-    _mr("model_score", "score_ng_old", "skew", "NG",
-        "app_id", "app_174", "ALL", 0.36, baseline_value=0.18, delta_ratio=1.0),
-
-    # Scenario 4: rule_reject_age_gt_60 hit_rate triggers P1, with hit_count.
-    _mr("rule", "rule_reject_age_gt_60", "hit_rate", "ALL",
-        "ALL", "ALL", "ALL", 0.35, baseline_value=0.20, delta_ratio=0.75,
-        extra_json=_extra(group_compare=RULE_GROUP_COMPARE)),
-    _mr("rule", "rule_reject_age_gt_60", "hit_count", "ALL",
-        "ALL", "ALL", "ALL", 1260, baseline_value=720, delta_ratio=0.75),
-    _mr("rule", "rule_reject_age_gt_60", "hit_rate", "ALL",
-        "app_id", "app_173", "ALL", 0.42, baseline_value=0.20, delta_ratio=1.10,
-        extra_json=_extra(group_compare=RULE_GROUP_COMPARE)),
-    _mr("rule", "rule_reject_age_gt_60", "hit_count", "ALL",
-        "app_id", "app_173", "ALL", 432, baseline_value=206, delta_ratio=1.0971),
-
-    # Scenario 5: score_id_old AUC - country rule (ID) overrides global.
-    _mr("model_score", "score_id_old", "auc", "ID",
-        "ALL", "ALL", "ALL", 0.63, baseline_value=0.72, delta_ratio=-0.125,
-        extra_json=_extra(score_distribution=MODEL_SCORE_DISTRIBUTION)),
-
-    # Scenario 8: device_risk PSI - parent P1, child P0, with sibling metrics.
-    _mr("feature", "device_risk", "missing_rate", "NG",
-        "ALL", "ALL", "ALL", 0.018, baseline_value=0.030, delta_ratio=-0.40),
-    _mr("feature", "device_risk", "psi", "NG",
-        "ALL", "ALL", "ALL", 0.12, baseline_value=0.10, delta_ratio=0.20,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-    _mr("feature", "device_risk", "vif", "NG",
-        "ALL", "ALL", "ALL", 1.8, baseline_value=1.7, delta_ratio=0.0588),
-    _mr("feature", "device_risk", "missing_rate", "NG",
-        "app_id", "app_174", "ALL", 0.026, baseline_value=0.030, delta_ratio=-0.1333),
-    _mr("feature", "device_risk", "psi", "NG",
-        "app_id", "app_174", "ALL", 0.27, baseline_value=0.10, delta_ratio=1.70,
-        extra_json=_extra(distribution=FEATURE_DISTRIBUTION)),
-    _mr("feature", "device_risk", "vif", "NG",
-        "app_id", "app_174", "ALL", 2.2, baseline_value=1.7, delta_ratio=0.2941),
-
-    # Scenario 10: normal object.
-    _mr("feature", "gender", "psi", "ALL",
-        "ALL", "ALL", "ALL", 0.03, baseline_value=0.04, delta_ratio=-0.25),
-
-    # Scenario 11: pending rule.
-    _mr("feature", "credit_score", "psi_7d", "NG",
-        "ALL", "ALL", "ALL", 0.22, baseline_value=0.11, delta_ratio=1.0),
-]
-
-METRIC_RESULTS.extend(_trend_rows("feature", "credit_score", "psi", "NG", 0.07, 0.28, 0.10))
-METRIC_RESULTS.extend(_trend_rows("feature", "credit_score", "missing_rate", "NG", 0.011, 0.006, 0.05))
-METRIC_RESULTS.extend(_trend_rows("feature", "credit_score", "vif", "NG", 1.9, 2.1, 2.0))
-METRIC_RESULTS.extend(_trend_rows("feature", "device_risk", "psi", "NG", 0.06, 0.12, 0.10))
-METRIC_RESULTS.extend(_trend_rows("model_score", "score_ng_old", "auc", "NG", 0.77, 0.69, 0.76))
-METRIC_RESULTS.extend(_trend_rows("rule", "rule_reject_age_gt_60", "hit_rate", "ALL", 0.18, 0.35, 0.20))
-
-
 # ---------------------------------------------------------------------------
-# Seed functions
+# Metric results — moved to per-type seed scripts
+# All ALL-scope business metric_result seeding has been moved to:
+#   - seed/seed_feature_orphaned_metrics.py   (feature objects)
+#   - seed/seed_model_score_metrics.py        (model_score objects)
+#   - seed/seed_rule_metrics.py               (rule objects)
+# Feature PSI / missing_rate are seeded via:
+#   - seed/seed_feature_distribution.py
+#   - seed/calculate_feature_psi_metrics.py
+#   - seed/calculate_feature_missing_rate_metrics.py
+#
+# seed_data.py now only seeds monitor_object and alert_rule_config.
 # ---------------------------------------------------------------------------
-async def seed_monitor_objects(session):
-    print("  Seeding monitor_object...")
-    for (code, otype, country, desc) in MONITOR_OBJECTS:
-        await session.execute(
-            text("""
-                INSERT OR IGNORE INTO monitor_object
-                    (object_code, object_type, object_name, country, description,
-                     is_active, created_at, updated_at)
-                VALUES
-                    (:code, :otype, :code, :country, :desc,
-                     1, datetime('now'), datetime('now'))
-            """),
-            {"code": code, "otype": otype, "country": country, "desc": desc},
-        )
-    await session.commit()
-    result = await session.execute(text("SELECT COUNT(*) FROM monitor_object"))
-    count = result.scalar()
-    print(f"    monitor_object rows: {count}")
-    return count
 
-
-async def seed_alert_rules(session):
-    print("  Seeding alert_rule_config...")
-    for r in ALERT_RULES:
-        await session.execute(
-            text("""
-                UPDATE alert_rule_config
-                SET rule_id = :rule_id,
-                    rule_name = :rule_name,
-                    rule_level = :rule_level,
-                    rule_status = :rule_status,
-                    alert_enabled = :alert_enabled,
-                    object_type = :object_type,
-                    object_code = :object_code,
-                    metric_code = :metric_code,
-                    country = :country,
-                    analysis_scope_dimensions = :analysis_scope_dimensions,
-                    analysis_scope_expr = :analysis_scope_expr,
-                    locate_dimensions = :locate_dimensions,
-                    aggregation_hierarchy = :aggregation_hierarchy,
-                    direction = :direction,
-                    compare_type = :compare_type,
-                    baseline_type = :baseline_type,
-                    p1_threshold = :p1_threshold,
-                    p0_threshold = :p0_threshold,
-                    threshold_unit = :threshold_unit,
-                    version = :version,
-                    remark = :remark,
-                    updated_at = datetime('now')
-                WHERE rule_code = :rule_code
-            """),
-            r,
-        )
-        await session.execute(
-            text("""
-                INSERT OR IGNORE INTO alert_rule_config
-                    (rule_id, rule_code, rule_name, rule_level, rule_status,
-                     alert_enabled, object_type, object_code, metric_code,
-                     country, analysis_scope_dimensions, analysis_scope_expr,
-                     locate_dimensions, aggregation_hierarchy,
-                     direction, compare_type, baseline_type,
-                     p1_threshold, p0_threshold, threshold_unit,
-                     version, remark, created_at, updated_at)
-                VALUES
-                    (:rule_id, :rule_code, :rule_name, :rule_level, :rule_status,
-                     :alert_enabled, :object_type, :object_code, :metric_code,
-                     :country, :analysis_scope_dimensions, :analysis_scope_expr,
-                     :locate_dimensions, :aggregation_hierarchy,
-                     :direction, :compare_type, :baseline_type,
-                     :p1_threshold, :p0_threshold, :threshold_unit,
-                     :version, :remark, datetime('now'), datetime('now'))
-            """),
-            r,
-        )
-    await session.commit()
-    result = await session.execute(text("SELECT COUNT(*) FROM alert_rule_config"))
-    count = result.scalar()
-    print(f"    alert_rule_config rows: {count}")
-    return count
+METRIC_RESULTS: list = []
 
 
 async def seed_metric_results(session):
-    print("  Seeding metric_result (delete+reinsert mock data for {}..{})...".format(TREND_START_DATE, STAT_DATE))
-    await session.execute(text("DELETE FROM metric_result"))
-    for mr in METRIC_RESULTS:
-        await session.execute(
-            text("""
-                INSERT INTO metric_result
-                    (object_type, object_code, metric_code, stat_date, granularity,
-                     country, scene, os, customer_group, app_id, channel,
-                     aggregation_level, current_value, baseline_value, delta_value,
-                     delta_ratio, extra_json, update_time)
-                VALUES
-                    (:object_type, :object_code, :metric_code, :stat_date, :granularity,
-                     :country, :scene, :os, :customer_group, :app_id, :channel,
-                     :aggregation_level, :current_value, :baseline_value, :delta_value,
-                     :delta_ratio, :extra_json, datetime('now'))
-            """),
-            mr,
-        )
-    await session.commit()
+    # metric_result seeding is handled by per-type seed scripts.
+    # This function is kept as a no-op for backwards compatibility.
     result = await session.execute(text("SELECT COUNT(*) FROM metric_result"))
     count = result.scalar()
-    print(f"    metric_result rows: {count}")
+    print(f"  metric_result rows (existing): {count}")
     return count
 
 

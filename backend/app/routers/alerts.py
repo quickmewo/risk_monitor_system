@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models import AlertEvent, MonitorObject, AlertRuleConfig, MetricResult
 from app.routers.common import ok, err
 from app.services.detail_builder import (
+    build_active_metric_alerts,
     build_kpi_cards,
     pick_distribution,
     serialize_metric_row,
@@ -32,7 +33,8 @@ async def alerts_center(
 ):
     try:
         mode = mode if mode in {"date", "latest"} else "latest"
-        filters = [
+        # base_filters: shared conditions, does NOT include object_type
+        base_filters = [
             AlertEvent.suppressed_by_event_id == None,  # noqa: E711
             AlertEvent.object_code != "test_obj",
             AlertEvent.object_code.notlike("obj_%"),
@@ -42,37 +44,45 @@ async def alerts_center(
         if mode == "date":
             if not stat_date:
                 return err("stat_date is required when mode=date", code=400)
-            filters.append(AlertEvent.stat_date == stat_date)
+            base_filters.append(AlertEvent.stat_date == stat_date)
         if granularity != "all":
-            filters.append(AlertEvent.granularity == granularity)
-        if object_type:
-            filters.append(AlertEvent.object_type == object_type)
+            base_filters.append(AlertEvent.granularity == granularity)
         if country:
-            filters.append(AlertEvent.country == country)
+            base_filters.append(AlertEvent.country == country)
         if level:
-            filters.append(AlertEvent.level == level)
+            base_filters.append(AlertEvent.level == level)
         if keyword:
             kw = f"%{keyword}%"
-            filters.append(or_(
+            base_filters.append(or_(
                 AlertEvent.object_code.like(kw),
                 AlertEvent.metric_code.like(kw),
                 AlertEvent.rule_code.like(kw),
             ))
 
-        p0_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*filters, AlertEvent.level == "P0"))
+        # type_counts / p0_count / p1_count / total: use base_filters (不受 object_type tab 影响)
+        p0_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters, AlertEvent.level == "P0"))
         p0_count = p0_r.scalar() or 0
-        p1_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*filters, AlertEvent.level == "P1"))
+        p1_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters, AlertEvent.level == "P1"))
         p1_count = p1_r.scalar() or 0
-        obj_r = await db.execute(select(func.count(func.distinct(AlertEvent.object_code))).select_from(AlertEvent).where(*filters))
+        obj_r = await db.execute(select(func.count(func.distinct(AlertEvent.object_code))).select_from(AlertEvent).where(*base_filters))
         total_objects = obj_r.scalar() or 0
-        by_type_r = await db.execute(select(AlertEvent.object_type, func.count()).select_from(AlertEvent).where(*filters).group_by(AlertEvent.object_type))
-        by_object_type = {row[0]: row[1] for row in by_type_r.all()}
+        type_counts_r = await db.execute(
+            select(AlertEvent.object_type, func.count())
+            .select_from(AlertEvent).where(*base_filters)
+            .group_by(AlertEvent.object_type)
+        )
+        by_object_type = {row[0]: row[1] for row in type_counts_r.all()}
 
-        total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*filters))
+        total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters))
         total = total_r.scalar() or 0
+
+        # items: use item_filters = base_filters + object_type (tab 过滤作用于列表)
+        item_filters = base_filters.copy()
+        if object_type:
+            item_filters.append(AlertEvent.object_type == object_type)
         offset = (page - 1) * page_size
         events_r = await db.execute(
-            select(AlertEvent).where(*filters)
+            select(AlertEvent).where(*item_filters)
             .order_by(AlertEvent.level.asc(), AlertEvent.created_at.desc(), AlertEvent.stat_date.desc())
             .offset(offset).limit(page_size)
         )
@@ -153,12 +163,17 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
         )
         rules = list(rules_r.scalars().all())
 
+        # NOTE(current): sibling metrics are matched on the same object +
+        # stat_date + scope + locate dimensions, but *not* on granularity.
+        # This allows the feature object page to show missing_rate/1d and
+        # psi/1w side by side on the same card set.
+        # TODO(future): if real systems need "latest value per metric" across
+        # different frequencies/as_of_time, this query must be redesigned.
         sibling_r = await db.execute(
             select(MetricResult).where(
                 MetricResult.object_type == ev.object_type,
                 MetricResult.object_code == ev.object_code,
                 MetricResult.stat_date == ev.stat_date,
-                MetricResult.granularity == ev.granularity,
                 MetricResult.country == ev.country,
                 MetricResult.scene == ev.scene,
                 MetricResult.os == ev.os,
@@ -169,9 +184,31 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
             ).order_by(MetricResult.metric_code)
         )
         sibling_rows = sibling_r.scalars().all()
-        chart_type, distribution = pick_distribution(ev.object_type, sibling_rows)
-        window_info = pick_window_info(sibling_rows)
-        kpi_cards = build_kpi_cards(ev.object_type, sibling_rows, rules, event=ev)
+
+        # Peer events: visible alert_events sharing the same dimension key
+        # (without granularity filter) so that KPI card status reflects the
+        # full alert state of this object at this dimension.
+        peer_r = await db.execute(
+            select(AlertEvent).where(
+                AlertEvent.object_type == ev.object_type,
+                AlertEvent.object_code == ev.object_code,
+                AlertEvent.stat_date == ev.stat_date,
+                AlertEvent.country == ev.country,
+                AlertEvent.scene == ev.scene,
+                AlertEvent.os == ev.os,
+                AlertEvent.customer_group == ev.customer_group,
+                AlertEvent.aggregation_level == ev.aggregation_level,
+                AlertEvent.app_id == ev.app_id,
+                AlertEvent.channel == ev.channel,
+                AlertEvent.suppressed_by_event_id == None,  # noqa: E711
+            )
+        )
+        peer_events = list(peer_r.scalars().all())
+
+        chart_type, distribution = pick_distribution(ev.object_type, sibling_rows, focus_metric_code=ev.metric_code)
+        window_info = pick_window_info(sibling_rows, focus_metric_code=ev.metric_code)
+        kpi_cards = build_kpi_cards(ev.object_type, sibling_rows, rules, event=ev, peer_events=peer_events)
+        active_metric_alerts = build_active_metric_alerts(peer_events)
         sibling_metrics = [serialize_metric_row(row, rules, event=ev) for row in sibling_rows]
 
         history_r = await db.execute(
@@ -212,6 +249,7 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
             "reason_struct": reason_struct,
             "sibling_metrics": sibling_metrics,
             "kpi_cards": kpi_cards,
+            "active_metric_alerts": active_metric_alerts,
             "distribution": distribution,
             "chart_type": chart_type,
             "window_info": window_info,
@@ -221,8 +259,14 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
         return err(str(e))
 
 
-def pick_window_info(metric_rows: list) -> dict | None:
-    for row in metric_rows:
+def pick_window_info(metric_rows: list, focus_metric_code: str | None = None) -> dict | None:
+    """Extract window info, preferring the row matching focus_metric_code."""
+    ordered = list(metric_rows)
+    if focus_metric_code:
+        focus_rows = [r for r in metric_rows if getattr(r, "metric_code", None) == focus_metric_code]
+        other_rows = [r for r in metric_rows if getattr(r, "metric_code", None) != focus_metric_code]
+        ordered = focus_rows + other_rows
+    for row in ordered:
         raw = getattr(row, "extra_json", None)
         if not raw:
             continue

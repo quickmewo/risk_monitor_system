@@ -112,12 +112,19 @@ def parse_extra_json(row: Any) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def pick_distribution(object_type: str, metric_rows: list[Any]) -> tuple[str | None, dict | None]:
+def pick_distribution(object_type: str, metric_rows: list[Any], focus_metric_code: str | None = None) -> tuple[str | None, dict | None]:
     key_pair = CHART_KEY_BY_TYPE.get(object_type)
     if not key_pair:
         return None, None
     chart_key, chart_type = key_pair
-    for row in metric_rows:
+    # Prefer the row matching the focus metric (the alert event's metric_code).
+    # Fall back to the first row with distribution data.
+    ordered = metric_rows
+    if focus_metric_code:
+        focus_rows = [r for r in metric_rows if _value(r, "metric_code") == focus_metric_code]
+        other_rows = [r for r in metric_rows if _value(r, "metric_code") != focus_metric_code]
+        ordered = focus_rows + other_rows
+    for row in ordered:
         payload = parse_extra_json(row)
         chart_data = payload.get(chart_key)
         if isinstance(chart_data, dict):
@@ -183,39 +190,98 @@ def status_for_metric(row: Any, rules: list[Any], event: Any | None = None) -> t
     return level, rule
 
 
-def build_kpi_cards(object_type: str, metric_rows: list[Any], rules: list[Any], event: Any | None = None) -> list[dict]:
+def _extract_window_info_from_row(row: Any) -> dict | None:
+    """Extract window_info from a metric_result row's extra_json."""
+    payload = parse_extra_json(row)
+    current_window = payload.get("current_window")
+    baseline_window = payload.get("baseline_window")
+    if current_window or baseline_window:
+        return {
+            "window_type": payload.get("window_type"),
+            "current_window": current_window,
+            "baseline_window": baseline_window,
+        }
+    return None
+
+
+def build_kpi_cards(
+    object_type: str,
+    metric_rows: list[Any],
+    rules: list[Any],
+    event: Any | None = None,
+    peer_events: list[Any] | None = None,
+) -> list[dict]:
+    """Build fixed-per-object-type KPI cards.
+
+    Each metric_code gets exactly one card.  *peer_events* are the visible
+    alert_events sharing the same dimension key as the focused event; they
+    determine card status independently of which event the user clicked.
+    """
+    # Deduplicate metric_rows by metric_code.  If the focused event's
+    # metric_code matches, prefer the row with the same granularity.
+    event_metric = _value(event, "metric_code") if event else None
+    event_granularity = _value(event, "granularity") if event else None
+
     rows_by_metric: dict[str, Any] = {}
     for row in metric_rows:
         code = _value(row, "metric_code")
         if code not in rows_by_metric:
             rows_by_metric[code] = row
+            continue
+        # Prefer the row whose granularity matches the focused event's.
+        if code == event_metric and _value(row, "granularity") == event_granularity:
+            rows_by_metric[code] = row
+
+    # Build a lookup: metric_code -> highest-level visible event.
+    event_by_metric: dict[str, Any] = {}
+    for pe in (peer_events or []):
+        mc = _value(pe, "metric_code")
+        existing = event_by_metric.get(mc)
+        if existing is None or STATUS_PRIORITY.get(_value(pe, "level"), 0) > STATUS_PRIORITY.get(_value(existing, "level"), 0):
+            event_by_metric[mc] = pe
 
     cards = []
     for code in metric_order(object_type):
         row = rows_by_metric.get(code)
+        peer = event_by_metric.get(code)
+
         if row is None:
+            # No metric_result for this metric_code — empty placeholder card.
+            status = _value(peer, "level", "normal") if peer else "normal"
             cards.append({
                 "label": metric_label(code),
                 "metric_code": code,
                 "value": None,
                 "display_value": "—",
+                "granularity": None,
                 "baseline": None,
                 "baseline_display": "—",
                 "delta": None,
                 "delta_display": "",
                 "threshold_text": "",
-                "status": "normal",
+                "status": status,
                 "unit": METRIC_UNIT.get(code, "number"),
+                "window_info": None,
             })
             continue
 
-        status, rule = status_for_metric(row, rules, event)
+        # Determine card status:
+        #   1. If a peer_event exists for this metric_code → use its level.
+        #   2. Otherwise, evaluate via RuleEvaluator.
+        rule = rule_for_metric(row, rules)
+        if peer is not None:
+            status = _value(peer, "level", "normal")
+        else:
+            level_eval, rule = status_for_metric(row, rules, event=None)
+            status = level_eval
+
         delta = _value(row, "delta_value")
         cards.append({
             "label": metric_label(code),
             "metric_code": code,
             "value": _value(row, "current_value"),
             "display_value": format_display_value(code, _value(row, "current_value")),
+            "granularity": _value(row, "granularity"),
             "baseline": _value(row, "baseline_value"),
             "baseline_display": format_display_value(code, _value(row, "baseline_value")),
             "delta": delta,
@@ -223,8 +289,28 @@ def build_kpi_cards(object_type: str, metric_rows: list[Any], rules: list[Any], 
             "threshold_text": format_threshold_text(rule),
             "status": status,
             "unit": METRIC_UNIT.get(code, "number"),
+            "window_info": _extract_window_info_from_row(row),
         })
     return cards
+
+
+def build_active_metric_alerts(peer_events: list[Any]) -> list[dict]:
+    """Build the active_metric_alerts helper from peer_events."""
+    alerts = []
+    seen: set[str] = set()
+    for ev in peer_events:
+        mc = _value(ev, "metric_code")
+        # Keep highest-level per metric_code.
+        if mc in seen:
+            continue
+        seen.add(mc)
+        alerts.append({
+            "metric_code": mc,
+            "granularity": _value(ev, "granularity"),
+            "level": _value(ev, "level"),
+            "event_id": _value(ev, "id") or _value(ev, "event_id"),
+        })
+    return alerts
 
 
 def serialize_metric_row(row: Any, rules: list[Any], event: Any | None = None) -> dict:
