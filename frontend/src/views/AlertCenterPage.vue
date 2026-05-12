@@ -164,10 +164,12 @@
           <div class="context-bar">
             <span class="context-label">计算频率</span>
             <span class="context-pill emph">{{ granularityItemLabel(detail.event.granularity) }}</span>
-            <span class="context-label">当前窗口</span>
-            <span class="context-pill">{{ currentWindowText }}</span>
-            <span class="context-label">基准窗口</span>
-            <span class="context-pill">{{ baselineWindowText }}</span>
+            <template v-if="detail.event.object_type !== 'model_score' || detail.window_info">
+              <span class="context-label">当前窗口</span>
+              <span class="context-pill">{{ currentWindowText }}</span>
+              <span class="context-label">基准窗口</span>
+              <span class="context-pill">{{ baselineWindowText }}</span>
+            </template>
           </div>
 
           <div v-if="detail.event.object_type === 'rule'" class="rule-cards">
@@ -192,12 +194,12 @@
             </div>
           </div>
 
-          <div v-if="reasonDisplay" class="alert-banner">
+          <div v-if="reasonDisplay && !['model_score', 'feature'].includes(detail.event.object_type)" class="alert-banner">
             <span>⚠</span>
             {{ reasonDisplay }}
           </div>
 
-          <div v-if="detail.event.threshold_text || detail.matched_rule" class="context-bar">
+          <div v-if="(detail.event.threshold_text || detail.matched_rule) && !['model_score', 'feature'].includes(detail.event.object_type)" class="context-bar">
             <span class="context-label">阈值说明</span>
             <span class="context-pill emph">{{ thresholdDisplay || '—' }}</span>
             <template v-if="detail.matched_rule">
@@ -208,13 +210,11 @@
           </div>
 
           <div v-if="hasDistributionData" class="chart-panel">
-            <div class="chart-ph">
               <span class="chart-title">{{ alertChartTitle }}</span>
              <div class="chart-legend">
                 <span><span class="ld" style="background:rgba(59,111,240,.8)"></span>{{ currentLegendLabel }}</span>
                 <span><span class="ld" style="background:rgba(160,172,200,.5)"></span>{{ baselineLegendLabel }}</span>
               </div>
-            </div>
             <div ref="alertChartRef" style="width:100%;height:220px"></div>
           </div>
           <div v-else class="chart-panel">
@@ -329,7 +329,7 @@ const leftPanelGroups = computed(() => {
     { level: 'other', groups: groups.filter((g) => g.group_level === 'other') },
   ]
 })
-const thresholdDisplay = computed(() => detail.value ? formatThresholdText(detail.value.event.threshold_text, detail.value.matched_rule) : '')
+const thresholdDisplay = computed(() => detail.value ? formatThresholdText(detail.value.event.threshold_text, detail.value.matched_rule, detail.value.event.metric_code) : '')
 const reasonDisplay = computed(() => detail.value ? formatReasonText(detail.value) : '')
 const alertKpiCards = computed(() => detail.value ? buildAlertKpiCards(detail.value) : [])
 const alertChartTitle = computed(() => {
@@ -434,9 +434,14 @@ function granularityItemLabel(value: string | null | undefined) {
   return granularityFilterLabel(value || '')
 }
 
-function formatValue(value: number | null | undefined) {
+function formatValue(value: number | null | undefined, metricCode?: string): string {
   if (value === null || value === undefined) return '—'
-  return Number.isInteger(value) ? String(value) : Number(value).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  if (metricCode === 'missing_rate') {
+    return `${n.toFixed(2)}%`
+  }
+  return n.toFixed(4)
 }
 
 function formatFixed(value: number | null | undefined, digits = 3) {
@@ -576,10 +581,11 @@ function directionLabel(direction: string | null | undefined) {
   return direction ? (map[direction] || direction) : '—'
 }
 
-function formatThresholdText(raw: string | null | undefined, rule: AlertDetailResponse['matched_rule']) {
+function formatThresholdText(raw: string | null | undefined, rule: AlertDetailResponse['matched_rule'], metricCode?: string) {
+  const mc = metricCode ?? ""
   if (rule) {
-    const p1 = formatValue(rule.p1_threshold)
-    const p0 = formatValue(rule.p0_threshold)
+    const p1 = formatValue(rule.p1_threshold, mc)
+    const p0 = formatValue(rule.p0_threshold, mc)
     if (p1 !== '—' || p0 !== '—') return `P1 阈值 ${p1}，P0 阈值 ${p0}`
   }
   if (!raw) return ''
@@ -614,7 +620,7 @@ function formatReasonText(alertDetail: AlertDetailResponse) {
   if (ev.reason_text && !hasEngineeringToken(ev.reason_text)) return ev.reason_text
   // Build a generic reason text from event data + matched_rule + window_info.
   const threshold = thresholdDisplay.value
-  const value = ev.current_value !== null && ev.current_value !== undefined ? formatValue(ev.current_value) : null
+  const value = ev.current_value !== null && ev.current_value !== undefined ? formatValue(ev.current_value, ev.metric_code) : null
   if (threshold && value) {
     const baselineDesc = baselineCaptionFromRule(alertDetail)
     return `${levelBadgeText(ev.level)}：${metricLabel(ev.metric_code)} 当前值 ${value} 已触发预警，${threshold}。${baselineDesc}`
@@ -677,13 +683,21 @@ function cardStatus(status: string | undefined) {
 function buildAlertKpiCards(alertDetail: AlertDetailResponse) {
   const cards = alertDetail.kpi_cards || []
   if (hasUsefulKpiCards(cards)) {
+    const isModelScore = alertDetail.event.object_type === 'model_score'
     return cards.map((card: KpiCard) => {
+      // model_score cards: sub only shows granularity (no threshold/delta noise)
+      // feature cards: preserve existing sub logic
       const granLabel = card.granularity ? granularityItemLabel(card.granularity) : ''
-      let sub = card.delta_display || card.threshold_text || ''
-      if (granLabel) sub = sub ? `${granLabel} · ${sub}` : granLabel
+      let sub = ''
+      if (isModelScore) {
+        sub = granLabel
+      } else {
+        sub = card.delta_display || card.threshold_text || ''
+        if (granLabel) sub = sub ? `${granLabel} · ${sub}` : granLabel
+      }
       return {
         label: card.label,
-        value: card.display_value || formatValue(card.value),
+        value: card.display_value || formatValue(card.value, card.metric_code),
         status: cardStatus(card.status),
         sub,
       }
@@ -699,8 +713,8 @@ function hasUsefulKpiCards(cards: KpiCard[] | undefined) {
 function buildFallbackKpiCards(alertDetail: AlertDetailResponse) {
   const ev = alertDetail.event
   const threshold = thresholdDisplay.value
-  const value = ev.metric_code.includes('rate') ? formatPercent(ev.current_value) : formatValue(ev.current_value)
-  const baseline = ev.baseline_value !== null && ev.baseline_value !== undefined ? `基线：${formatValue(ev.baseline_value)}` : ''
+  const value = formatValue(ev.current_value, ev.metric_code)
+  const baseline = ev.baseline_value !== null && ev.baseline_value !== undefined ? `基线：${formatValue(ev.baseline_value, ev.metric_code)}` : ''
   const sub = threshold || baseline
   return [{
     label: metricLabel(ev.metric_code),

@@ -11,7 +11,7 @@ from evaluator.rule_registry import find_rule_for_result
 METRIC_ORDER: dict[str, list[str]] = {
     "feature": ["missing_rate", "psi", "vif"],
     "model_score": ["auc", "ks", "lift", "psi", "mean", "std", "skew"],
-    "rule": ["hit_rate", "hit_count"],
+    "rule": [],
 }
 
 METRIC_LABEL: dict[str, str] = {
@@ -19,6 +19,9 @@ METRIC_LABEL: dict[str, str] = {
     "psi": "PSI",
     "vif": "VIF",
     "auc": "AUC",
+    "auc_baseline_drop": "AUC较基准下降",
+    "z_score_drift": "Z-Score Drift",
+    "top10_lift": "Top10 Lift",
     "ks": "KS",
     "lift": "Lift",
     "mean": "均值 μ",
@@ -66,39 +69,48 @@ def _value(obj: Any, attr: str, default=None):
     return getattr(obj, attr, default)
 
 
-def format_number(value: float | int | None) -> str:
+def format_metric_value(metric_code: str, value: float | int | None) -> str:
+    """统一格式化函数：除 missing_rate 显示为百分比外，其余保留 4 位小数。"""
     if value is None:
         return "—"
-    if isinstance(value, int) or float(value).is_integer():
-        return str(int(value))
-    return f"{float(value):.4f}".rstrip("0").rstrip(".")
+    n = float(value)
+    if metric_code == "missing_rate":
+        return f"{n * 100:.2f}%"
+    return f"{n:.4f}"
+
+
+def format_number(value: float | int | None) -> str:
+    """普通数值格式化，始终保留 4 位小数，不去尾零。"""
+    if value is None:
+        return "—"
+    return f"{float(value):.4f}"
 
 
 def format_display_value(metric_code: str, value: float | int | None) -> str:
-    if value is None:
-        return "—"
-    if METRIC_UNIT.get(metric_code) == "percent":
-        return f"{format_number(float(value) * 100)}%"
-    return format_number(value)
+    return format_metric_value(metric_code, value)
 
 
 def format_delta(metric_code: str, delta: float | int | None) -> str:
+    """Delta 格式化：missing_rate 显示为百分点（X.XX pp），其余保留 4 位小数带 ± 前缀。"""
     if delta is None:
         return ""
     sign = "+" if delta > 0 else ""
-    if METRIC_UNIT.get(metric_code) == "percent":
-        return f"{sign}{format_number(float(delta) * 100)} pp"
-    return f"{sign}{format_number(delta)}"
+    if metric_code == "missing_rate":
+        return f"{sign}{format_metric_value(metric_code, delta)} pp"
+    return f"{sign}{format_metric_value(metric_code, delta)}"
 
 
-def format_threshold_text(rule: Any | None) -> str:
+def format_threshold_text(rule: Any | None, metric_code: str = "") -> str:
+    """阈值说明：missing_rate 显示为百分比，其余保留 4 位小数。"""
     if rule is None:
         return ""
     p1 = _value(rule, "p1_threshold")
     p0 = _value(rule, "p0_threshold")
     if p1 is None and p0 is None:
         return ""
-    return f"P1 阈值 {format_number(p1)}，P0 阈值 {format_number(p0)}"
+    p1_str = format_metric_value(metric_code, p1)
+    p0_str = format_metric_value(metric_code, p0)
+    return f"P1 阈值 {p1_str}，P0 阈值 {p0_str}"
 
 
 def parse_extra_json(row: Any) -> dict:
@@ -151,8 +163,12 @@ def rule_for_metric(row: Any, rules: list[Any]) -> Any | None:
     if rule is not None:
         return rule
 
-    # Display-only rules in the current mock data intentionally do not have
-    # aggregation_hierarchy. Use them for card status/labeling only.
+    # 展示型指标（ks / lift / psi / mean / std / skew）本轮无 active 告警规则，
+    # find_rule_for_result 已排除 direction in {display_only, pending} 的规则，
+    # 因此这些展示型 metric_result 不会匹配到规则，默认 status="normal"，
+    # 不会生成 alert_event。KPI 卡片默认普通展示；
+    # 若真实告警指标（auc / auc_baseline_drop / top10_lift / z_score_drift）触发，
+    # 通过 ALERT_TO_DISPLAY_STATUS 映射让对应展示卡按 P0/P1 状态高亮。
     for candidate in rules:
         if getattr(candidate, "rule_status", None) != "active":
             continue
@@ -232,7 +248,16 @@ def build_kpi_cards(
         if code == event_metric and _value(row, "granularity") == event_granularity:
             rows_by_metric[code] = row
 
-    # Build a lookup: metric_code -> highest-level visible event.
+    # Mapping: alert metric_code -> display card metric_code to highlight.
+    # When these alert metrics fire, the corresponding display card should reflect the alert level.
+    ALERT_TO_DISPLAY_STATUS: dict[str, str] = {
+        "auc": "auc",
+        "auc_baseline_drop": "auc",
+        "top10_lift": "lift",
+        "z_score_drift": "mean",
+    }
+
+    # Build peer event lookup by metric_code.
     event_by_metric: dict[str, Any] = {}
     for pe in (peer_events or []):
         mc = _value(pe, "metric_code")
@@ -240,10 +265,31 @@ def build_kpi_cards(
         if existing is None or STATUS_PRIORITY.get(_value(pe, "level"), 0) > STATUS_PRIORITY.get(_value(existing, "level"), 0):
             event_by_metric[mc] = pe
 
+    # Build cascading alert status for display cards.
+    # Keyed by display card metric_code -> highest alert level from mapped alerts.
+    alert_status_by_display_card: dict[str, str] = {}
+    for alert_mc, card_mc in ALERT_TO_DISPLAY_STATUS.items():
+        pe = event_by_metric.get(alert_mc)
+        if pe is None:
+            continue
+        existing_status = alert_status_by_display_card.get(card_mc)
+        if existing_status is None or STATUS_PRIORITY.get(_value(pe, "level"), 0) > STATUS_PRIORITY.get(existing_status, 0):
+            alert_status_by_display_card[card_mc] = _value(pe, "level")
+
     cards = []
     for code in metric_order(object_type):
         row = rows_by_metric.get(code)
         peer = event_by_metric.get(code)
+
+        # Card status: cascade from alert mapping takes priority over own peer event.
+        cascaded = alert_status_by_display_card.get(code)
+        own_status = _value(peer, "level", "normal") if peer else "normal"
+        if cascaded is not None and STATUS_PRIORITY.get(cascaded, 0) > STATUS_PRIORITY.get(own_status, 0):
+            status = cascaded
+        elif peer is not None:
+            status = own_status
+        else:
+            status = "normal"
 
         if row is None:
             # No metric_result for this metric_code — empty placeholder card.
@@ -286,7 +332,7 @@ def build_kpi_cards(
             "baseline_display": format_display_value(code, _value(row, "baseline_value")),
             "delta": delta,
             "delta_display": format_delta(code, delta),
-            "threshold_text": format_threshold_text(rule),
+            "threshold_text": format_threshold_text(rule, code),
             "status": status,
             "unit": METRIC_UNIT.get(code, "number"),
             "window_info": _extract_window_info_from_row(row),
