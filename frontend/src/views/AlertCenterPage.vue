@@ -38,7 +38,6 @@
         <button :class="{ active: granularity === '1d' }" @click="setGranularity('1d')">日度</button>
         <button :class="{ active: granularity === '1w' }" @click="setGranularity('1w')">周度</button>
       </div>
-      <div class="date-info">{{ dateInfoText }} · <b>{{ baselineInfoText }}</b></div>
       <span class="ts">更新于 {{ statDate }} 06:00</span>
       <button class="link-btn" :disabled="evalLoading" @click="triggerEvaluate">
         {{ evalLoading ? '评估中...' : '重新评估' }}
@@ -346,8 +345,6 @@ const summaryScopeText = computed(() => granularity.value === '1w'
   ? `特征 ${summary.value.by_object_type.feature || 0} · 自然周 PSI`
   : `特征 ${summary.value.by_object_type.feature || 0} · 模型 ${summary.value.by_object_type.model_score || 0} · 规则 ${summary.value.by_object_type.rule || 0}`
 )
-const dateInfoText = computed(() => mode.value === 'latest' ? '最新可见预警' : `${granularityLabel.value}预警`)
-const baselineInfoText = computed(() => granularity.value === '1w' ? '最近两个完整自然周对比' : '不同频率统一展示')
 const currentLegendLabel = computed(() => {
   const wi = detail.value?.window_info
   if (wi?.current_window && wi?.baseline_window) return '当前窗口'
