@@ -3,7 +3,7 @@ Top-level batch orchestrator for the risk monitoring evaluator.
 
 Steps:
   1. Load all active rules from DB
-  2. Load all MetricResults for stat_date from DB
+  2. Load MetricResults for stat_date from DB (optionally scoped by country)
   3. Evaluate each MetricResult
   4. Generate alerts (idempotent)
   5. Apply suppression
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
+from typing import Optional
 
 from sqlalchemy import select
 
@@ -22,17 +23,29 @@ from evaluator.alert_generator import generate_alerts
 from evaluator.suppressor import apply_suppression
 
 
-async def run_batch(stat_date: str, session, granularity: str = "1d") -> dict:
+async def run_batch(
+    stat_date: str,
+    session,
+    granularity: str = "1d",
+    country: Optional[str] = None,
+) -> dict:
     """
-    Run the full evaluation pipeline for a given stat_date and granularity.
+    Run the full evaluation pipeline for a given stat_date, granularity, and country.
+
+    country semantics (caller is responsible for normalization via _normalize_country):
+      - None       → full sweep
+      - "NG"/"ID" → scoped to that country
+      - "ALL"      → treated as None by caller (normalize returns None)
 
     Returns a summary dict:
       {
         "stat_date": str,
+        "granularity": str,
+        "country": str,          # "NG"/"ID"/"BD"/"ALL"
         "event_batch_id": str,
         "metric_results_loaded": int,
         "rules_loaded": int,
-        "eval_counts": {"P0": int, "P1": int, "normal": int, "no_rule": int, ...},
+        "eval_counts": {...},
         "alerts_created": int,
         "alerts_suppressed": int,
       }
@@ -48,12 +61,16 @@ async def run_batch(stat_date: str, session, granularity: str = "1d") -> dict:
     )
     rules = list(rules_result.scalars().all())
 
-    # 2. Load MetricResults for stat_date + granularity
+    # 2. Load MetricResults for stat_date + granularity, optionally scoped by country
+    mr_filters = [
+        MetricResult.stat_date == stat_date,
+        MetricResult.granularity == granularity,
+    ]
+    if country:
+        mr_filters.append(MetricResult.country == country)
+
     mr_result = await session.execute(
-        select(MetricResult).where(
-            MetricResult.stat_date == stat_date,
-            MetricResult.granularity == granularity,
-        )
+        select(MetricResult).where(*mr_filters)
     )
     metric_results = list(mr_result.scalars().all())
 
@@ -75,6 +92,7 @@ async def run_batch(stat_date: str, session, granularity: str = "1d") -> dict:
     return {
         "stat_date": stat_date,
         "granularity": granularity,
+        "country": country or "ALL",
         "event_batch_id": event_batch_id,
         "metric_results_loaded": len(metric_results),
         "rules_loaded": len(rules),

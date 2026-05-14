@@ -18,6 +18,20 @@ data/*.sqlite
 data/*.sqlite3
 *.log
 
+# Local ClickHouse runtime data
+/access/
+/data/
+/flags/
+/format_schemas/
+/metadata/
+/metadata_dropped/
+/preprocessed_configs/
+/store/
+/tmp/
+/user_files/
+/status
+/uuid
+
 # Editor/local tooling
 .idea/
 .vscode/

@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page query-page">
     <div class="query-filter-bar">
       <div class="filter-group">
         <span class="filter-label">目标类型</span>
@@ -81,17 +81,10 @@
             :class="{ active: selectedObject?.object_code === obj.object_code && selectedObject?.object_type === obj.object_type }"
             @click="selectObject(obj)"
           >
-            <div class="dot" :class="statusDotClass(statusFor(obj))" style="margin-top:4px"></div>
             <div class="q-result-main">
               <div class="q-result-name">{{ obj.object_name || obj.object_code }}</div>
               <div class="q-result-meta">{{ objectTypeLabel(obj.object_type) }} · {{ obj.object_code }}</div>
-              <div class="q-result-tags">
-                <span v-if="statusFor(obj) !== 'unknown'" class="dtag" :class="{ hl: statusFor(obj) === 'P0' || statusFor(obj) === 'P1' }">
-                  {{ statusLabel(statusFor(obj)) }}
-                </span>
-              </div>
             </div>
-            <span v-if="statusFor(obj) !== 'unknown'" class="q-status" :class="statusClass(statusFor(obj))">{{ statusLabel(statusFor(obj)) }}</span>
           </div>
         </div>
       </div>
@@ -148,11 +141,6 @@
               </div>
             </div>
 
-            <div v-if="latestReason" class="alert-banner">
-              <span>⚠</span>
-              {{ cleanReason(latestReason) }}
-            </div>
-
             <div class="chart-panel">
               <div class="chart-ph">
                 <span class="chart-title">{{ distChartTitle }}</span>
@@ -186,26 +174,6 @@
                 <div v-else class="q-empty">暂无趋势数据</div>
               </div>
             </div>
-
-            <div class="expander">
-              <div class="exp-hd" @click="metricsOpen = !metricsOpen">
-                最新指标明细
-                <span class="exp-chevron" :style="{ transform: metricsOpen ? 'rotate(180deg)' : '' }">⌄</span>
-              </div>
-              <div class="exp-body" :class="{ open: metricsOpen }">
-                <div v-if="!detail.latest_metrics.length" class="q-list-empty">暂无指标明细</div>
-                <div v-else class="mini-table">
-                  <div class="mini-row hd"><span>指标</span><span>状态</span><span>当前值</span><span>基准</span></div>
-                  <div v-for="m in detail.latest_metrics" :key="`${m.metric_code}-${m.app_id}-${m.channel}`" class="mini-row">
-                    <span>{{ m.metric_label || m.metric_code }} {{ m.dimension_display || `${m.app_id}/${m.channel}` }}</span>
-                    <span :class="statusClass(m.level)">{{ statusLabel(m.level) }}</span>
-                    <span>{{ formatValue(m.current_value) }}</span>
-                    <span>{{ formatValue(m.baseline_value) }}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
             <div class="expander">
               <div class="exp-hd" @click="historyOpen = !historyOpen">
                 历史预警记录
@@ -232,15 +200,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import * as echarts from 'echarts'
 import { getDimensionOptions } from '../api/dimensions'
 import { getObjectAlerts, getObjectDetail, getObjects, getObjectTrend } from '../api/objects'
 import type { DimensionOptions, MonitorObject, ObjectAlertItem, ObjectDetailResponse, ObjectTrendResponse, DistributionPayload, KpiCard } from '../api/types'
+import { currentCountry } from '../stores/country'
 
 const SEED_DATE = '2025-05-07'
-const CURRENT_COUNTRY = 'NG'
 
 const route = useRoute()
 const loading = ref(false)
@@ -305,6 +273,7 @@ const trendMetricOptions = computed<SelectOption[]>(() => {
     { value: 'auc', label: 'AUC' },
     { value: 'z_score_drift', label: 'Z-Score Drift' },
     { value: 'top10_lift', label: 'Lift' },
+    { value: 'psi', label: 'PSI' },
     { value: 'ks', label: 'KS' },
     { value: 'mean', label: '均值 μ' },
     { value: 'std', label: '标准差 σ' },
@@ -533,7 +502,6 @@ async function loadObjects() {
   try {
     const res = await getObjects({
       object_type: objectTypeFilter.value || undefined,
-      country: CURRENT_COUNTRY,
       keyword: keyword.value || undefined,
       page_size: 100,
     })
@@ -558,7 +526,6 @@ async function loadTrend() {
       start_date: startDate,
       end_date: statDate.value,
       granularity: trendGranularity.value,
-      country: CURRENT_COUNTRY,
       metric_code: trendMetric.value,
       app_id: appFilter.value,
       channel: channelFilter.value,
@@ -596,7 +563,6 @@ async function selectObject(obj: MonitorObject) {
     detail.value = await getObjectDetail(obj.object_type, obj.object_code, {
       stat_date: statDate.value,
       granularity: '1d',
-      country: CURRENT_COUNTRY,
     })
     trendMetric.value = defaultTrendMetric(detail.value.object.object_type)
     objectStatus.value = { ...objectStatus.value, [objectKey(obj)]: detail.value.latest_status }
@@ -677,7 +643,7 @@ function buildQueryKpiCards(objectDetail: ObjectDetailResponse) {
   }
   if (type === 'model_score') {
     const rows = [
-      ['auc_baseline_drop', 'AUC较基准'], ['auc', 'AUC'], ['z_score_drift', 'Z-Score Drift'], ['top10_lift', 'Lift'], ['ks', 'KS'], ['mean', '均值 μ'], ['std', '标准差 σ'], ['skew', 'Skew'],
+      ['auc_baseline_drop', 'AUC较基准'], ['auc', 'AUC'], ['z_score_drift', 'Z-Score Drift'], ['top10_lift', 'Lift'], ['psi', 'PSI'], ['ks', 'KS'], ['mean', '均值 μ'], ['std', '标准差 σ'], ['skew', 'Skew'],
     ]
     return rows.map(([code, label]) => ({ label, value: formatValue(firstMetricValue([code])), status: firstMetricStatus([code]), sub: '' }))
   }
@@ -708,6 +674,12 @@ function onKeywordChange() {
   if (keywordTimer) clearTimeout(keywordTimer)
   keywordTimer = setTimeout(reloadObjects, 300)
 }
+
+watch(currentCountry, () => {
+  selectedObject.value = null
+  detail.value = null
+  loadObjects()
+})
 
 onMounted(async () => {
   window.addEventListener('resize', handleResize)

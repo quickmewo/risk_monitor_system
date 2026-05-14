@@ -13,7 +13,9 @@ export interface RuleListParams {
 }
 
 export async function getRules(params?: RuleListParams) {
-  const envelope = await client.get<unknown, ApiEnvelope<import('./types').RuleListResponse>>('/rules', { params })
+  // Explicitly pass country='' to prevent interceptor from injecting country
+  // so that the rules page always gets all rules (global + country-specific)
+  const envelope = await client.get<unknown, ApiEnvelope<import('./types').RuleListResponse>>('/rules', { params: { country: '', ...params } })
   if (envelope.code !== 0) throw new Error(envelope.message || '获取规则列表失败')
   return envelope.data
 }

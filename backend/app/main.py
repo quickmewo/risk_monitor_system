@@ -6,6 +6,7 @@ from app.routers.alerts import router as alerts_router
 from app.routers.objects import router as objects_router
 from app.routers.rules import router as rules_router
 from app.routers.misc import router as misc_router
+from app.routers.clickhouse_probe import router as clickhouse_probe_router
 from app.database import engine, Base
 
 
@@ -36,3 +37,4 @@ app.include_router(alerts_router, prefix=PREFIX)
 app.include_router(objects_router, prefix=PREFIX)
 app.include_router(rules_router, prefix=PREFIX)
 app.include_router(misc_router, prefix=PREFIX)
+app.include_router(clickhouse_probe_router, prefix=PREFIX)

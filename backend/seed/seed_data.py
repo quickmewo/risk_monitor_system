@@ -170,6 +170,12 @@ ALERT_RULES = [
           None, None, None, None,
           remark="[demo] VIF仅展示规则 display_only"),
 
+    _rule("MODEL_SCORE_PSI_DISPLAY_ONLY",
+          "global", "model_score", "ALL", "psi",
+          "ALL", "display_only", "fixed_threshold", "not_applicable",
+          None, None, None, None,
+          remark="[展示配置] 模型分 PSI 仅展示，不生成告警"),
+
     _rule("CREDIT_SCORE_PSI_OVERRIDE",
           "object", "feature", "credit_score", "psi",
           "NG", "higher_abnormal", "fixed_threshold", "not_applicable",

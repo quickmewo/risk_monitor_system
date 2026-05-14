@@ -18,7 +18,7 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 .tab:hover{color:#1a1d2e}
 .tab.active{color:#3b6ff0;border-bottom-color:#3b6ff0}
 
-.content{flex:1;min-height:0;overflow:hidden;padding:16px 24px;display:flex;flex-direction:column;gap:14px}
+.content{flex:1;height:100%;min-height:0;overflow:hidden;padding:16px 24px;display:flex;flex-direction:column;gap:14px}
 
 /* ── KPI ── */
 .kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
@@ -97,10 +97,10 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 .ts{font-size:13px;color:#9ca3af;margin-left:auto}
 
 /* ── 主布局 ── */
-.main-layout{display:grid;grid-template-columns:var(--alerts-left-width,480px) 8px minmax(0,1fr);gap:8px;flex:1;min-height:0;overflow:hidden}
+.main-layout{display:grid;grid-template-columns:var(--alerts-left-width,480px) 8px minmax(0,1fr);gap:8px;flex:1;min-height:0;overflow:hidden;align-items:stretch;box-sizing:border-box}
 
 /* ── 左侧 ── */
-.left-panel{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;display:flex;flex-direction:column;overflow:hidden;container-type:inline-size}
+.left-panel{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;display:flex;flex-direction:column;min-height:0;overflow:hidden;container-type:inline-size}
 .panel-resizer{width:8px;border-radius:6px;cursor:col-resize;position:relative;touch-action:none}
 .panel-resizer::after{content:'';position:absolute;top:8px;bottom:8px;left:3px;width:2px;border-radius:999px;background:#d0d6ea;transition:background 120ms,box-shadow 120ms}
 .panel-resizer:hover::after,.is-resizing-panel .panel-resizer::after{background:#3b6ff0;box-shadow:0 0 0 3px rgba(59,111,240,.1)}
@@ -185,8 +185,7 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 .seg-tab{padding:3px 10px;border-radius:4px;font-size:13px;cursor:pointer;border:1px solid #e2e6f0;background:transparent;color:#5a6280;transition:all 120ms}
 .seg-tab:hover{background:#f0f2f8;color:#1a1d2e}
 .seg-tab.active{background:rgba(59,111,240,.1);border-color:rgba(91,142,240,.3);color:#3b6ff0}
-.summary-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.feature-kpi-row{grid-template-columns:repeat(3,1fr)}
+.summary-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .weekly-kpi-row{grid-template-columns:repeat(4,1fr)}
 .sum-card{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:12px 14px}
 .sum-label{font-size:12px;color:#9ca3af;text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px}
@@ -247,7 +246,29 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 ::-webkit-scrollbar-thumb{background:#e2e6f0;border-radius:3px}
 
 .b-green{background:rgba(5,150,105,.1);color:#059669}
-.page{display:flex;flex:1;min-height:0;height:100%;overflow:hidden;flex-direction:column;gap:14px}
+/* ── 页面级滚动隔离 ── */
+/* .page 作为 flex column 容器，占满 .content 剩余高度 */
+.page {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* alerts/query: 页面整体不滚动，左侧/右侧面板各自内部滚动 */
+.page.alerts-page,
+.page.query-page {
+  overflow: hidden;
+}
+
+/* rules: 内容超出一屏时可向下滚动 */
+.page.rules-page {
+  height: auto;
+  min-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
 #page-query{display:none}
 .query-filter-bar{background:#ffffff;border:1px solid #e2e6f0;border-radius:6px;padding:12px 14px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .query-filter-bar .filter-group{display:flex;align-items:center;gap:7px}
@@ -259,7 +280,7 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 .link-btn svg{width:12px;height:12px}
 /* ── 查询分析页：全量对象 Explorer ── */
 .query-layout{display:grid;grid-template-columns:330px 1fr;gap:14px;min-height:0}
-.query-results{overflow-y:auto;flex:1}
+.query-results{overflow-y:auto;flex:1 1 auto;min-height:0}
 .q-result{padding:10px 12px;border-bottom:1px solid rgba(210,216,232,.7);cursor:pointer;border-left:2px solid transparent;transition:background 110ms;display:flex;gap:9px;align-items:flex-start}
 .q-result:hover{background:#f0f2f8}
 .q-result.active{background:rgba(59,111,240,.06);border-left-color:#3b6ff0}
@@ -301,3 +322,57 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 .query-filter-bar{position:relative}
 .q-date-group{position:relative}
 .q-date-group .cal-popup{left:0;top:calc(100% + 8px);z-index:30}
+
+/* ── KPI 卡片响应式布局 ── */
+/* 桌面宽屏：一行 4 个 */
+.summary-row {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* 宽屏左侧栏较宽时：缩小间距保持 4 个 */
+@media (max-width: 1440px) {
+  .summary-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+/* 窄一些：降为 3 个一行 */
+@media (max-width: 1100px) {
+  .summary-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 平板：2 个一行 */
+@media (max-width: 900px) {
+  .summary-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 手机：1 个一行 */
+@media (max-width: 600px) {
+  .summary-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* KPI 卡片内部：保证内容不溢出 */
+.sum-card {
+  min-width: 0;
+  overflow: visible;
+}
+.sum-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sum-val {
+  word-break: break-all;
+  min-width: 0;
+}
+.sum-sub {
+  word-break: break-word;
+  line-height: 1.3;
+}

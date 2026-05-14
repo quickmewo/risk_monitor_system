@@ -26,6 +26,22 @@ from app.services.detail_builder import (
 router = APIRouter(prefix="/objects", tags=["objects"])
 
 
+def _country_filter(country: Optional[str]) -> tuple[Optional[str], list]:
+    """
+    Normalize country parameter for filtering.
+
+    Returns (normalized_country, filters):
+      - country is None/""/"ALL" → (None, [])          # no filter, full sweep
+      - country is "ng"/"NG"  → ("NG", [Model.country == "NG"])
+    """
+    if not country:
+        return None, []
+    c = country.strip().upper()
+    if c == "ALL":
+        return None, []
+    return c, []
+
+
 @router.get("")
 async def list_objects(
     object_type: Optional[str] = None,
@@ -36,11 +52,12 @@ async def list_objects(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        c, _ = _country_filter(country)
         filters = []
         if object_type:
             filters.append(MonitorObject.object_type == object_type)
-        if country:
-            filters.append(MonitorObject.country == country)
+        if c:
+            filters.append(MonitorObject.country == c)
         if keyword:
             kw = f"%{keyword}%"
             filters.append(or_(MonitorObject.object_code.like(kw), MonitorObject.object_name.like(kw)))
@@ -78,6 +95,7 @@ async def object_trend(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        c, _ = _country_filter(country)
         rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
         rules = list(rules_r.scalars().all())
 
@@ -89,8 +107,8 @@ async def object_trend(
             MetricResult.stat_date <= end_date,
             MetricResult.aggregation_level == aggregation_level,
         ]
-        if country:
-            filters.append(MetricResult.country == country)
+        if c:
+            filters.append(MetricResult.country == c)
         filters.extend([
             MetricResult.scene == scene,
             MetricResult.os == os,
@@ -99,7 +117,7 @@ async def object_trend(
             MetricResult.channel == channel,
         ])
         if metric_code:
-            codes = [c.strip() for c in metric_code.split(",")]
+            codes = [co.strip() for co in metric_code.split(",")]
             filters.append(MetricResult.metric_code.in_(codes))
 
         mr_r = await db.execute(select(MetricResult).where(*filters).order_by(MetricResult.metric_code, MetricResult.stat_date))
@@ -126,7 +144,7 @@ async def object_trend(
                 "object_type": object_type,
                 "object_code": object_code,
                 "metric_code": metric_for_threshold,
-                "country": country or "ALL",
+                "country": c or "ALL",
                 "scene": scene,
                 "os": os,
                 "customer_group": customer_group,
@@ -156,11 +174,13 @@ async def object_alerts(
     end_date: Optional[str] = None,
     granularity: Optional[str] = None,
     level: Optional[str] = None,
+    country: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        c, _ = _country_filter(country)
         filters = [AlertEvent.object_type == object_type, AlertEvent.object_code == object_code]
         if start_date:
             filters.append(AlertEvent.stat_date >= start_date)
@@ -170,6 +190,8 @@ async def object_alerts(
             filters.append(AlertEvent.granularity == granularity)
         if level:
             filters.append(AlertEvent.level == level)
+        if c:
+            filters.append(AlertEvent.country == c)
 
         total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*filters))
         total = total_r.scalar() or 0
@@ -208,6 +230,7 @@ async def object_detail(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        c, _ = _country_filter(country)
         obj_r = await db.execute(select(MonitorObject).where(MonitorObject.object_type == object_type, MonitorObject.object_code == object_code))
         obj = obj_r.scalars().first()
         if obj is None:
@@ -228,8 +251,8 @@ async def object_detail(
         ]
         if stat_date:
             mr_filters.append(MetricResult.stat_date == stat_date)
-        if country:
-            mr_filters.append(MetricResult.country == country)
+        if c:
+            mr_filters.append(MetricResult.country == c)
 
         mr_r = await db.execute(select(MetricResult).where(*mr_filters).order_by(MetricResult.metric_code).limit(50))
         metric_rows = mr_r.scalars().all()
@@ -239,7 +262,11 @@ async def object_detail(
         overall_status = latest_status_for_cards(kpi_cards)
         chart_type, distribution = pick_distribution(object_type, metric_rows)
 
-        alerts_r = await db.execute(select(AlertEvent).where(AlertEvent.object_type == object_type, AlertEvent.object_code == object_code).order_by(AlertEvent.created_at.desc()).limit(10))
+        # latest_alerts: scope matches the detail query's country filter
+        alerts_filters = [AlertEvent.object_type == object_type, AlertEvent.object_code == object_code]
+        if c:
+            alerts_filters.append(AlertEvent.country == c)
+        alerts_r = await db.execute(select(AlertEvent).where(*alerts_filters).order_by(AlertEvent.created_at.desc()).limit(10))
         latest_alerts = [
             {
                 "event_id": ev.id,

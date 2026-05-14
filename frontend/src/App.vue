@@ -17,7 +17,7 @@
           to="/query"
           class="top-nav-item"
           :class="{ active: route.path === '/query' }"
-        >深入查询分析</RouterLink>
+        >查询分析</RouterLink>
         <RouterLink
           to="/rules"
           class="top-nav-item"
@@ -25,6 +25,17 @@
         >规则配置</RouterLink>
       </nav>
       <div class="topbar-right">
+        <select
+          class="country-select"
+          :value="currentCountry"
+          @change="setCountry(($event.target as HTMLSelectElement).value)"
+        >
+          <option
+            v-for="c in AVAILABLE_COUNTRIES"
+            :key="c.code"
+            :value="c.code"
+          >{{ c.label }} ({{ c.code }})</option>
+        </select>
         <div class="avatar">U</div>
       </div>
     </header>
@@ -37,8 +48,10 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
 import { RouterLink, RouterView } from 'vue-router'
+import { currentCountry, setCountry, AVAILABLE_COUNTRIES, initCountryFromUrl } from './stores/country'
 
 const route = useRoute()
+initCountryFromUrl()
 </script>
 
 <style>
@@ -57,5 +70,21 @@ a {
   flex-direction: column;
   height: 100vh;
   min-height: 0;
+}
+
+.country-select {
+  background: #f0f2f8;
+  border: 1px solid #d0d6ea;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: #1a1d2e;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 140ms;
+}
+
+.country-select:focus {
+  border-color: #3b6ff0;
 }
 </style>

@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page rules-page">
     <div class="rule-filter-bar">
       <div class="filter-group">
         <span class="filter-label">规则等级</span>

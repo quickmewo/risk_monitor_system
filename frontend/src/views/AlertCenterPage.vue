@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page alerts-page">
     <div class="kpi-row">
       <div v-for="card in summaryCards" :key="card.key" class="kpi-card">
         <div class="kpi-label">{{ card.label }}</div>
@@ -225,14 +225,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getAlertCenter, getAlertDetail } from '../api/alerts'
 import type { AlertCenterItem, AlertCenterSummary, AlertDetailEvent, AlertDetailResponse, AlertDimensions, AlertGroupItem, KpiCard } from '../api/types'
+import { currentCountry } from '../stores/country'
 
 const SEED_DATE = '2025-05-07'
-const CURRENT_COUNTRY = 'NG'
 
 const router = useRouter()
 const statDate = ref(SEED_DATE)
@@ -823,7 +823,6 @@ async function loadCenter() {
       stat_date: mode.value === 'date' ? statDate.value : undefined,
       granularity: granularity.value,
       object_type: objectTypeFilter.value || undefined,
-      country: CURRENT_COUNTRY,
       keyword: keyword.value || undefined,
       page: 1,
       page_size: 100,
@@ -899,6 +898,12 @@ function setGranularity(value: string) {
 function goToQuery(objectType: string, objectCode: string) {
   router.push({ path: '/query', query: { object_type: objectType, object_code: objectCode } })
 }
+
+watch(currentCountry, () => {
+  selectedEventId.value = null
+  detail.value = null
+  loadCenter()
+})
 
 onMounted(() => {
   const savedWidth = Number(window.localStorage.getItem(LEFT_WIDTH_STORAGE_KEY))

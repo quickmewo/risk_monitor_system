@@ -10,7 +10,7 @@ from evaluator.rule_registry import find_rule_for_result
 
 METRIC_ORDER: dict[str, list[str]] = {
     "feature": ["psi", "psi_std_4w", "missing_rate", "missing_rate_std_4w", "new_cate_ratio", "lift_deviation", "vif"],
-    "model_score": ["auc_baseline_drop", "auc", "z_score_drift", "top10_lift", "ks", "mean", "std", "skew"],
+    "model_score": ["auc_baseline_drop", "auc", "z_score_drift", "top10_lift", "psi", "ks", "mean", "std", "skew"],
     "rule": [],
 }
 
