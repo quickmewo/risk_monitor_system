@@ -57,7 +57,7 @@
         <div class="target-list">
           <div v-if="loading" class="q-list-empty">加载中...</div>
           <div v-else-if="items.length === 0" class="q-list-empty">
-            暂无预警。若刚初始化数据库，请点击右侧"重新评估"生成 alert_event。
+            {{ emptyListText }}
           </div>
           <template v-else>
             <template v-for="section in leftPanelGroups" :key="section.level">
@@ -165,10 +165,11 @@
           </div>
 
           <div v-if="detail.event.object_type === 'rule'" class="rule-cards">
-            <div v-for="card in alertKpiCards" :key="card.label" class="rule-card">
+            <div v-for="card in alertKpiCards" :key="card.label" class="rule-card" :class="{ unavailable: card.unavailable }">
               <div class="rule-card-label">{{ card.label }}</div>
                 <div class="rule-card-val" :class="statusTone(card.status)">{{ card.value }}</div>
                 <div v-if="card.sub" class="rule-card-sub">{{ card.sub }}</div>
+                <div v-if="card.badge" class="rule-card-sub">{{ card.badge }}</div>
             </div>
           </div>
           <div
@@ -179,10 +180,11 @@
               'model-kpi-row': detail.event.object_type === 'model_score'
             }"
           >
-            <div v-for="card in alertKpiCards" :key="card.label" class="sum-card">
+            <div v-for="card in alertKpiCards" :key="card.label" class="sum-card" :class="{ unavailable: card.unavailable }">
               <div class="sum-label">{{ card.label }}</div>
               <div class="sum-val" :class="statusTone(card.status)">{{ card.value }}</div>
               <div v-if="card.sub" class="sum-sub">{{ card.sub }}</div>
+              <div v-if="card.badge" class="sum-sub">{{ card.badge }}</div>
             </div>
           </div>
 
@@ -242,6 +244,7 @@ const loading = ref(false)
 const detailLoading = ref(false)
 const keyword = ref('')
 const objectTypeFilter = ref('')
+const sourceFilter = ref<'clickhouse'>('clickhouse')
 const items = ref<AlertCenterItem[]>([])
 const summary = ref<AlertCenterSummary>({ p0_count: 0, p1_count: 0, total_objects: 0, by_object_type: {} })
 const total = ref(0)
@@ -363,6 +366,11 @@ const summaryCards = computed(() => {
     { key: 'normal', label: '🟢 正常', value: normalTargetCount, foot: '当前正常', tone: 'green', footTone: '' },
   ]
 })
+const emptyListText = computed(() => {
+  if (sourceFilter.value === 'clickhouse') return '当前国家暂无 ClickHouse-generated 预警事件。'
+  if (sourceFilter.value === 'seed') return '当前国家暂无 Seed 演示预警事件。'
+  return '暂无预警。若刚初始化数据库，请点击右侧"重新评估"生成 alert_event。'
+})
 const currentLegendLabel = computed(() => {
   const wi = detail.value?.window_info
   if (wi?.current_window && wi?.baseline_window) return '当前窗口'
@@ -381,7 +389,7 @@ const hasDistributionData = computed(() => {
 })
 const noDistributionText = computed(() => {
   const mc = detail.value?.event.metric_code
-  if (mc === 'missing_rate') return '该指标为比例型数据质量指标，暂无分布对比图。'
+  if (mc === 'missing_rate') return '当前未返回该对象的取值分布数据。缺失率是该特征的数据质量指标；分布图应展示该特征的缺失/非缺失占比及非缺失值分箱。'
   if (mc === 'vif') return '该指标为多重共线性诊断指标，暂无分布对比图。'
   return '当前焦点指标暂无分布对比数据。'
 })
@@ -483,6 +491,15 @@ function normalizeDimValue(value: string) {
 type DimensionTag = {
   label: string
   type: 'scope' | 'locate'
+}
+
+type DisplayKpiCard = {
+  label: string
+  value: string
+  status: string
+  sub: string
+  badge: string
+  unavailable: boolean
 }
 
 function dimensionSource(row: AlertCenterItem | AlertDetailEvent): AlertDimensions {
@@ -702,34 +719,39 @@ function cardStatus(status: string | undefined) {
   return status || 'normal'
 }
 
-function buildAlertKpiCards(alertDetail: AlertDetailResponse) {
+function buildAlertKpiCards(alertDetail: AlertDetailResponse): DisplayKpiCard[] {
   const cards = alertDetail.kpi_cards || []
-  if (hasUsefulKpiCards(cards)) {
+  if (cards.length > 0) {
     const isModelScore = alertDetail.event.object_type === 'model_score'
     return cards.map((card: KpiCard) => {
       // model_score cards: sub only shows granularity (no threshold/delta noise)
       // feature cards: preserve existing sub logic
       const granLabel = card.granularity ? granularityItemLabel(card.granularity) : ''
+      const isFocusMetric = card.metric_code === alertDetail.event.metric_code
+      const cardHasRawValue = card.value !== null && card.value !== undefined
+      const cardDisplay = card.formatted_value || card.display_value
+      const cardHasDisplayValue = Boolean(cardDisplay && cardDisplay !== '—' && cardDisplay !== '暂无数据')
+      const shouldBackfillFromEvent = isFocusMetric && !cardHasRawValue && alertDetail.event.current_value !== null && alertDetail.event.current_value !== undefined
+      const hasValue = card.has_value === true || (card.has_value !== false && (cardHasRawValue || cardHasDisplayValue)) || shouldBackfillFromEvent
       let sub = ''
       if (isModelScore) {
         sub = granLabel
       } else {
-        sub = card.delta_display || card.threshold_text || ''
+        const threshold = shouldBackfillFromEvent ? thresholdDisplay.value : card.threshold_text
+        sub = hasValue ? (card.delta_display || threshold || card.baseline_desc || '') : (card.unavailable_reason || card.baseline_desc || '暂无数据')
         if (granLabel) sub = sub ? `${granLabel} · ${sub}` : granLabel
       }
       return {
-        label: card.label,
-        value: card.display_value || formatValue(card.value, card.metric_code),
-        status: cardStatus(card.status),
+        label: card.metric_name || card.label,
+        value: shouldBackfillFromEvent ? formatValue(alertDetail.event.current_value, card.metric_code) : (card.formatted_value || card.display_value || formatValue(card.value, card.metric_code)),
+        status: shouldBackfillFromEvent ? alertDetail.event.level : cardStatus(card.status),
         sub,
+        badge: card.is_display_only ? '展示类' : '',
+        unavailable: shouldBackfillFromEvent ? false : (!hasValue || card.status === 'unavailable'),
       }
     })
   }
   return buildFallbackKpiCards(alertDetail)
-}
-
-function hasUsefulKpiCards(cards: KpiCard[] | undefined) {
-  return Boolean(cards?.some((card) => card.value !== null && card.value !== undefined && card.display_value !== '—'))
 }
 
 function buildFallbackKpiCards(alertDetail: AlertDetailResponse) {
@@ -743,6 +765,8 @@ function buildFallbackKpiCards(alertDetail: AlertDetailResponse) {
     value,
     status: ev.level,
     sub,
+    badge: '',
+    unavailable: false,
   }]
 }
 
@@ -824,6 +848,7 @@ async function loadCenter() {
       granularity: granularity.value,
       object_type: objectTypeFilter.value || undefined,
       keyword: keyword.value || undefined,
+      source: sourceFilter.value,
       page: 1,
       page_size: 100,
     })

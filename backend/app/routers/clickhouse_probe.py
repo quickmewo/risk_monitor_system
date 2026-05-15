@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
@@ -8,6 +9,11 @@ from app.database import get_db
 from app.models import AlertRuleConfig
 from app.routers.common import ok
 from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
+from app.services.clickhouse_alert_event_generator import (
+    build_alert_event_generation_plan,
+    insert_alert_events_from_plan,
+    make_event_batch_id,
+)
 from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
 from app.services.clickhouse_metric_calculator import (
     FEATURE_METRIC_CODE,
@@ -22,6 +28,15 @@ from app.services.realtime_alert_preview import (
     build_alert_previews,
     build_demo_metric_results,
 )
+from app.services.metric_calculators.base import MetricCalculationError, MetricCalculationRequest
+from app.services.metric_calculators.baseline_resolver import BaselineResolver
+from app.services.metric_calculators.data_provider import (
+    ClickHouseDataProvider,
+    DataUnavailableError,
+    UnsafeClickHouseIdentifier,
+)
+from app.services.metric_calculators.readiness_checker import check_metric_readiness
+from app.services.metric_calculators.registry import build_default_registry
 
 router = APIRouter(prefix="/clickhouse/probe", tags=["clickhouse-probe"])
 
@@ -96,6 +111,38 @@ def _validate_alert_preview_demo_mode(demo_mode: str | None) -> str | None:
     if demo_mode == DEMO_MODE_FORCE_MISSING_RATE_ALERT:
         return demo_mode
     raise UnsupportedMetricPreviewParameter("unsupported alert preview demo_mode")
+
+
+def _validate_generate_alert_events_params(
+    country: str,
+    object_code: str,
+    metric_code: str,
+    granularity: str,
+    stat_date: str,
+    demo_mode: str | None,
+) -> str:
+    if demo_mode not in (None, ""):
+        raise UnsupportedMetricPreviewParameter("demo_mode results cannot be persisted")
+    return _validate_alert_preview_params(
+        country=country,
+        object_code=object_code,
+        metric_code=metric_code,
+        granularity=granularity,
+        stat_date=stat_date,
+    )
+
+
+def _validate_framework_stat_date(stat_date: str) -> str:
+    try:
+        return datetime.strptime(stat_date, "%Y-%m-%d").date().isoformat()
+    except ValueError as exc:
+        raise UnsupportedMetricPreviewParameter("stat_date must be YYYY-MM-DD") from exc
+
+
+def _framework_source_column(object_type: str, object_code: str) -> str | None:
+    if object_type in {"feature", "model_score"}:
+        return object_code
+    return None
 
 
 async def _query(client: ClickHouseClient, sql: str) -> dict:
@@ -305,6 +352,101 @@ async def metric_results_preview(
     })
 
 
+@router.get("/framework-metric-preview")
+async def framework_metric_preview(
+    country: str = Query("ID"),
+    object_type: str = Query(...),
+    object_code: str = Query(...),
+    metric_code: str = Query(...),
+    stat_date: str = Query(...),
+    granularity: str = Query("1d"),
+    scene: str = Query("ALL"),
+    os: str = Query("ALL"),
+    customer_group: str = Query("ALL"),
+    app_id: str = Query("ALL"),
+    channel: str = Query("ALL"),
+    rule_column: str | None = Query(None),
+):
+    try:
+        mapping = resolve_clickhouse_table(country)
+        normalized_stat_date = _validate_framework_stat_date(stat_date)
+        registry = build_default_registry()
+        calculator = registry.get_calculator(object_type, metric_code)
+        spec = registry.get_spec(object_type, metric_code)
+        if granularity not in spec.supported_granularities:
+            raise UnsupportedMetricPreviewParameter(
+                f"unsupported granularity for {object_type}/{metric_code}: {granularity}"
+            )
+    except UnsupportedClickHouseCountry as exc:
+        return _error("unsupported clickhouse country", {"country": country, "error": str(exc)})
+    except (UnsupportedMetricPreviewParameter, MetricCalculationError) as exc:
+        return _error("unsupported framework metric preview parameter", {"error": str(exc)})
+
+    extra_params = {}
+    if rule_column:
+        extra_params["rule_column"] = rule_column
+    request = MetricCalculationRequest(
+        country=mapping.country,
+        object_type=object_type,
+        object_code=object_code,
+        metric_code=metric_code,
+        stat_date=normalized_stat_date,
+        granularity=granularity,
+        source_column=_framework_source_column(object_type, object_code),
+        scene=scene,
+        os=os,
+        customer_group=customer_group,
+        app_id=app_id,
+        channel=channel,
+        aggregation_level=(
+            "app_id+channel"
+            if app_id != "ALL" and channel != "ALL"
+            else "app_id"
+            if app_id != "ALL"
+            else "ALL"
+        ),
+        baseline_type=spec.baseline_type,
+        extra_params=extra_params,
+    )
+    baseline_resolver = BaselineResolver()
+    provider = ClickHouseDataProvider(client=get_clickhouse_client(), mapping=mapping)
+    readiness = check_metric_readiness(
+        request,
+        spec,
+        data_provider=None,
+        baseline_resolver=baseline_resolver,
+    )
+
+    try:
+        metric_result = await calculator.calculate(request, provider, baseline_resolver)
+    except UnsafeClickHouseIdentifier as exc:
+        return _error("unsafe clickhouse identifier", {"error": str(exc)})
+    except DataUnavailableError as exc:
+        return _error("clickhouse data unavailable", {"error": str(exc)})
+    except ClickHouseQueryError as exc:
+        return _error("clickhouse query failed", {"connected": False, "error": str(exc)})
+    except MetricCalculationError as exc:
+        return _error("metric calculation failed", {"status": exc.status.value, "error": str(exc)})
+
+    return ok(
+        {
+            "mode": "framework_preview",
+            "source": "clickhouse",
+            "write_to_metric_result": False,
+            "write_to_alert_event": False,
+            "country": mapping.country,
+            "source_table": {
+                "bid": mapping.bid,
+                "database": mapping.database,
+                "table": mapping.table,
+                "full_table": mapping.full_table,
+            },
+            "metric_result": metric_result.model_dump(),
+            "readiness": readiness,
+        }
+    )
+
+
 @router.get("/alert-preview")
 async def alert_preview(
     country: str = Query("ID"),
@@ -384,3 +526,123 @@ async def alert_preview(
             }
         )
     return ok(data)
+
+
+@router.post("/generate-alert-events")
+async def generate_alert_events(
+    country: str = Query("ID"),
+    object_code: str = Query("credit_score"),
+    metric_code: str = Query("missing_rate"),
+    stat_date: str = Query("2026-05-07"),
+    granularity: str = Query("1d"),
+    dry_run: bool = Query(True),
+    demo_mode: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        normalized_stat_date = _validate_generate_alert_events_params(
+            country=country,
+            object_code=object_code,
+            metric_code=metric_code,
+            granularity=granularity,
+            stat_date=stat_date,
+            demo_mode=demo_mode,
+        )
+        mapping = resolve_clickhouse_table(country)
+    except (UnsupportedClickHouseCountry, UnsupportedMetricPreviewParameter) as exc:
+        return _error("unsupported alert event generation parameter", {"error": str(exc)})
+
+    client = get_clickhouse_client()
+    try:
+        metric_results = await preview_metric_results(
+            client=client,
+            mapping=mapping,
+            object_code=object_code,
+            metric_code=metric_code,
+            stat_date=normalized_stat_date,
+        )
+    except ClickHouseQueryError as exc:
+        return _error("clickhouse query failed", {"connected": False, "error": str(exc)})
+
+    rules_result = await db.execute(
+        select(AlertRuleConfig).where(
+            AlertRuleConfig.rule_status == "active",
+            AlertRuleConfig.alert_enabled == 1,
+        )
+    )
+    rules = list(rules_result.scalars().all())
+    preview_batch_id = f"preview_{uuid.uuid4()}"
+    previews = build_alert_previews(metric_results, rules, preview_batch_id)
+    event_batch_id = make_event_batch_id(
+        country=mapping.country,
+        object_code=object_code,
+        metric_code=metric_code,
+        stat_date=normalized_stat_date,
+        granularity=granularity,
+    )
+    plan = await build_alert_event_generation_plan(
+        previews=previews,
+        rules=rules,
+        mapping=mapping,
+        event_batch_id=event_batch_id,
+        session=db,
+    )
+    preview_summary = alert_preview_summary(metric_results, previews)
+
+    summary = {
+        "evaluated_count": preview_summary["metric_result_count"],
+        "p0_count": preview_summary["eval_counts"]["P0"],
+        "p1_count": preview_summary["eval_counts"]["P1"],
+        "suppressed_count": preview_summary["suppressed_preview_count"],
+        "candidate_event_count": plan["candidate_event_count"],
+    }
+
+    if dry_run:
+        summary.update(
+            {
+                "would_insert_count": plan["would_insert_count"],
+                "duplicate_count": plan["duplicate_count"],
+            }
+        )
+        return ok(
+            {
+                "mode": "clickhouse_alert_event_generation",
+                "dry_run": True,
+                "write_to_metric_result": False,
+                "write_to_alert_event": False,
+                "country": mapping.country,
+                "object_code": object_code,
+                "metric_code": metric_code,
+                "granularity": granularity,
+                "stat_date": normalized_stat_date,
+                "preview_batch_id": preview_batch_id,
+                "event_batch_id": event_batch_id,
+                "summary": summary,
+                "events": plan["events"],
+            }
+        )
+
+    inserted_event_ids = await insert_alert_events_from_plan(plan=plan, session=db)
+    await db.commit()
+    summary.update(
+        {
+            "inserted_count": len(inserted_event_ids),
+            "skipped_duplicate_count": plan["duplicate_count"],
+        }
+    )
+    return ok(
+        {
+            "mode": "clickhouse_alert_event_generation",
+            "dry_run": False,
+            "write_to_metric_result": False,
+            "write_to_alert_event": True,
+            "country": mapping.country,
+            "object_code": object_code,
+            "metric_code": metric_code,
+            "granularity": granularity,
+            "stat_date": normalized_stat_date,
+            "event_batch_id": event_batch_id,
+            "summary": summary,
+            "inserted_event_ids": inserted_event_ids,
+        }
+    )

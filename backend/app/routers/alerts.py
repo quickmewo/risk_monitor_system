@@ -10,10 +10,17 @@ from app.models import AlertEvent, MonitorObject, AlertRuleConfig, MetricResult
 from app.routers.common import ok, err
 from app.services.detail_builder import (
     build_active_metric_alerts,
-    build_kpi_cards,
     pick_distribution,
     serialize_metric_row,
 )
+from app.services.alert_source_utils import (
+    build_source_info,
+    normalize_source,
+    parse_reason_struct,
+    source_filter_condition,
+)
+from app.services.kpi_card_builder import build_detail_kpi_cards, enrich_kpi_cards_with_chart_blocks
+from app.services.object_distribution_builder import build_chart_blocks
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
@@ -37,17 +44,24 @@ async def alerts_center(
     country: Optional[str] = None,
     level: Optional[str] = None,
     keyword: Optional[str] = None,
+    source: str = "all",
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
 ):
     try:
         mode = mode if mode in {"date", "latest"} else "latest"
+        source = normalize_source(source)
+        if not source:
+            return err("source must be one of: all, clickhouse, seed", code=400)
         # base_filters: shared conditions, does NOT include object_type
         base_filters = [
             AlertEvent.suppressed_by_event_id == None,  # noqa: E711
             *TEST_OBJECT_FILTERS(AlertEvent),
         ]
+        source_condition = source_filter_condition(source, AlertEvent)
+        if source_condition is not None:
+            base_filters.append(source_condition)
         if mode == "date":
             if not stat_date:
                 return err("stat_date is required when mode=date", code=400)
@@ -120,7 +134,15 @@ async def alerts_center(
         p1_targets = set(p1_targets_r.all()) - p0_targets
         p0_target_count = len(p0_targets)
         p1_target_count = len(p1_targets)
-        normal_target_count = max(monitor_target_count - p0_target_count - p1_target_count, 0)
+        if source != "all":
+            # Source-specific validation is alert_event based. Legacy metric_result
+            # rows do not carry source metadata, so avoid mixing them into CH-only
+            # or seed-only summary cards.
+            monitor_target_count = p0_target_count + p1_target_count
+            monitor_target_by_object_type = by_object_type
+            normal_target_count = 0
+        else:
+            normal_target_count = max(monitor_target_count - p0_target_count - p1_target_count, 0)
 
         # items: use item_filters = base_filters + object_type (tab 过滤作用于列表)
         item_filters = base_filters.copy()
@@ -161,6 +183,7 @@ async def alerts_center(
                 "independent_child_note": ev.independent_child_note,
                 "stat_date": ev.stat_date,
                 "granularity": ev.granularity,
+                "source_info": build_source_info(ev, compact=True),
             })
 
         return ok({
@@ -211,12 +234,7 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
             if rule:
                 rule_data = {"rule_code": rule.rule_code, "rule_name": rule.rule_name, "rule_level": rule.rule_level, "direction": rule.direction, "compare_type": rule.compare_type, "baseline_type": rule.baseline_type, "p1_threshold": rule.p1_threshold, "p0_threshold": rule.p0_threshold, "threshold_unit": rule.threshold_unit, "aggregation_hierarchy": rule.aggregation_hierarchy, "remark": rule.remark}
 
-        reason_struct = None
-        if ev.reason_struct_json:
-            try:
-                reason_struct = json.loads(ev.reason_struct_json)
-            except Exception:
-                pass
+        reason_struct = parse_reason_struct(ev.reason_struct_json) or None
 
         rules_r = await db.execute(
             select(AlertRuleConfig).where(
@@ -270,7 +288,9 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
 
         chart_type, distribution = pick_distribution(ev.object_type, sibling_rows, focus_metric_code=ev.metric_code)
         window_info = pick_window_info(sibling_rows, focus_metric_code=ev.metric_code)
-        kpi_cards = build_kpi_cards(ev.object_type, sibling_rows, rules, event=ev, peer_events=peer_events)
+        chart_blocks = await build_chart_blocks(ev, reason_struct)
+        kpi_cards = build_detail_kpi_cards(ev.object_type, sibling_rows, rules, event=ev, peer_events=peer_events)
+        kpi_cards = enrich_kpi_cards_with_chart_blocks(kpi_cards, chart_blocks)
         active_metric_alerts = build_active_metric_alerts(peer_events)
         sibling_metrics = [serialize_metric_row(row, rules, event=ev) for row in sibling_rows]
 
@@ -306,15 +326,18 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
                 "independent_child_note": ev.independent_child_note,
                 "rule_code": ev.rule_code, "rule_name": ev.rule_name,
                 "event_batch_id": ev.event_batch_id,
+                "source_info": build_source_info(ev, compact=False),
             },
             "matched_rule": rule_data,
             "rule": rule_data,
             "reason_struct": reason_struct,
+            "source_info": build_source_info(ev, compact=False),
             "sibling_metrics": sibling_metrics,
             "kpi_cards": kpi_cards,
             "active_metric_alerts": active_metric_alerts,
             "distribution": distribution,
             "chart_type": chart_type,
+            "chart_blocks": chart_blocks,
             "window_info": window_info,
             "history": history,
         })

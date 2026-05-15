@@ -80,7 +80,28 @@ SELECT
         CAST(NULL, 'Nullable(Float64)'),
         CAST(0.08 + ((number * 17) % 900) / 1000 + if(segment = 'old', 0.04, 0) + if(channel = 'FB', 0.03, 0), 'Nullable(Float64)')
     ) AS risk_score_model,
-    if(
+    multiIf(
+        ds_idx = 6
+            AND scene = 'approval'
+            AND segment = 'old'
+            AND os = 'iOS'
+            AND NOT (app_id = 'app_176' AND channel = 'organic' AND sample_idx >= 13),
+        CAST(NULL, 'Nullable(Float64)'),
+        ds_idx = 6
+            AND scene = 'approval'
+            AND segment = 'new'
+            AND os = 'Android'
+            AND (
+                (
+                    app_id = 'app_175'
+                    AND NOT (channel = 'organic' AND sample_idx >= 18)
+                )
+                OR (
+                    app_id != 'app_175'
+                    AND NOT (channel = 'organic' AND sample_idx >= 14)
+                )
+            ),
+        CAST(NULL, 'Nullable(Float64)'),
         number % 100 < if(app_id = 'app_174' AND channel = 'FB' AND segment = 'old', 18, 7),
         CAST(NULL, 'Nullable(Float64)'),
         CAST(320 + ((number * 13) % 520) + if(segment = 'old', 25, 0) - if(channel = 'organic', 20, 0), 'Nullable(Float64)')
@@ -132,6 +153,7 @@ FROM
         arrayElement(['new', 'old', 'repeat'], toUInt8((intDiv(number, 21) % 3) + 1)) AS segment,
         arrayElement(['iOS', 'Android'], toUInt8((intDiv(number, 63) % 2) + 1)) AS os,
         arrayElement(['app_174', 'app_175', 'app_176'], toUInt8((intDiv(number, 126) % 3) + 1)) AS app_id,
-        arrayElement(['FB', 'GG', 'organic'], toUInt8((intDiv(number, 378) % 3) + 1)) AS channel
+        arrayElement(['FB', 'GG', 'organic'], toUInt8((intDiv(number, 378) % 3) + 1)) AS channel,
+        toInt32(intDiv(number, 1134)) AS sample_idx
     FROM numbers(22680)
 );

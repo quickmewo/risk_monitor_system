@@ -445,3 +445,213 @@ curl 'http://127.0.0.1:8000/api/v1/clickhouse/probe/alert-preview?country=ID&obj
 - 返回结果不是历史预警快照
 
 Demo 响应会显式返回 `demo_mode`、`simulated = true`、`not_from_raw_clickhouse = true`；被改写的 DTO 也会在 `extra_json` 中标记 `simulated = true` 和 `original_current_value`。
+
+## Stage 5 前置：真实异常 Mock 数据
+
+为验证后续 `MetricResultDTO -> RuleEvaluator -> alert_event` 的正式模拟生产链路，ClickHouse mock source 中增加了少量真实异常组合。异常来自 `udp.feature_id01.credit_score IS NULL`，不是 `demo_mode`，也不是内存改写结果。
+
+该改造只用于本地接入验证，不代表生产真实异常，不修改规则阈值，不写入 `metric_result`，不写入 `alert_event`，不影响 `/alerts` 主链路。
+
+异常组合：
+
+- Case A：`ds = 2026-05-07, scene = approval, segment = old, os = iOS`
+  - ALL 层 180 条中 173 条 `credit_score IS NULL`
+  - `missing_rate = 173 / 180 = 0.9611`
+  - 预期触发 P0
+  - 用于后续验证 parent P0 suppress child P1/P0
+- Case B：`ds = 2026-05-07, scene = approval, segment = new, os = Android`
+  - ALL 层 180 条中约 167 条 `credit_score IS NULL`
+  - `missing_rate = 167 / 180 = 0.9278`
+  - 预期触发 P1
+  - 其中 `app_id = app_175` 的 60 条中约 59 条 `credit_score IS NULL`
+  - `missing_rate = 59 / 60 = 0.9833`
+  - 预期触发 P0，用于后续验证 parent P1 不 suppress child P0
+- Normal 对照：大部分其他组合仍保持较低缺失率，例如 `ds = 2026-05-07, scene = credit, segment = repeat, os = iOS`
+
+重新初始化：
+
+```bash
+cd /Users/ann/Documents/DF/rm_monitor
+clickhouse client --host 127.0.0.1 --port 9000 --multiquery < infra/clickhouse/init_feature_id01.sql
+```
+
+验证总行数：
+
+```sql
+SELECT count() AS total_rows
+FROM udp.feature_id01;
+```
+
+验证组合完整性：
+
+```sql
+SELECT
+    count() AS combo_count,
+    min(cnt) AS min_cnt_per_combo,
+    max(cnt) AS max_cnt_per_combo,
+    avg(cnt) AS avg_cnt_per_combo
+FROM
+(
+    SELECT
+        ds,
+        scene,
+        segment,
+        os,
+        app_id,
+        channel,
+        count() AS cnt
+    FROM udp.feature_id01
+    GROUP BY ds, scene, segment, os, app_id, channel
+);
+```
+
+验证 Case A：
+
+```sql
+SELECT
+    count() AS total,
+    countIf(isNull(credit_score)) AS missing_count,
+    missing_count / total AS missing_rate
+FROM udp.feature_id01
+WHERE ds = '2026-05-07'
+  AND scene = 'approval'
+  AND segment = 'old'
+  AND os = 'iOS';
+```
+
+验证 Case B：
+
+```sql
+SELECT
+    count() AS total,
+    countIf(isNull(credit_score)) AS missing_count,
+    missing_count / total AS missing_rate
+FROM udp.feature_id01
+WHERE ds = '2026-05-07'
+  AND scene = 'approval'
+  AND segment = 'new'
+  AND os = 'Android';
+```
+
+验证 Case B app 层：
+
+```sql
+SELECT
+    app_id,
+    count() AS total,
+    countIf(isNull(credit_score)) AS missing_count,
+    missing_count / total AS missing_rate
+FROM udp.feature_id01
+WHERE ds = '2026-05-07'
+  AND scene = 'approval'
+  AND segment = 'new'
+  AND os = 'Android'
+GROUP BY app_id
+ORDER BY app_id;
+```
+
+验证 normal 对照：
+
+```sql
+SELECT
+    count() AS total,
+    countIf(isNull(credit_score)) AS missing_count,
+    missing_count / total AS missing_rate
+FROM udp.feature_id01
+WHERE ds = '2026-05-07'
+  AND scene = 'credit'
+  AND segment = 'repeat'
+  AND os = 'iOS';
+```
+
+正常 `alert-preview` 不带 `demo_mode` 时，应能从真实 mock source 中看到 P0/P1 和 preview suppression。响应顶层不应出现 `simulated = true` 或 `not_from_raw_clickhouse = true`。
+
+## Stage 5 ClickHouse-generated AlertEvent
+
+Stage 5 新增手动触发接口，将真实 ClickHouse mock source 触发的未压制 P0/P1 preview 写入 SQLite `alert_event`，让现有 `/alerts?country=ID` 自然展示 ClickHouse-generated 预警事件。
+
+接口：
+
+```bash
+curl -X POST 'http://127.0.0.1:8000/api/v1/clickhouse/probe/generate-alert-events?country=ID&object_code=credit_score&metric_code=missing_rate&granularity=1d&stat_date=2026-05-07&dry_run=true'
+```
+
+当前第一版只支持：
+
+- `country = ID`
+- `object_code = credit_score`
+- `metric_code = missing_rate`
+- `granularity = 1d`
+- `stat_date = 2026-05-07`
+
+默认 `dry_run = true`。`dry_run = true` 时只生成拟写入的 `alert_event` payload，并检查 `dedup_key` 是否重复，不写数据库。`dry_run = false` 时才写入未被 preview suppression 压制、且非重复的 P0/P1 事件。
+
+Stage 5 仍然保持边界：
+
+- 不写入 SQLite `metric_result`
+- 不创建 `MetricResult` ORM 记录
+- 不写入 normal / display_only / pending / no_rule
+- 不写入 demo_mode 结果
+- 不修改 ClickHouse 原始数据
+- 不修改规则阈值
+- 不替换 `/alerts` 主链路
+- 不影响 NG seed 数据
+- 不连接真实生产 ClickHouse
+
+`event_batch_id` 格式：
+
+```text
+ch_alert_{country}_{object_code}_{metric_code}_{stat_date}_{granularity}_{run_ts}
+```
+
+示例：
+
+```text
+ch_alert_ID_credit_score_missing_rate_2026-05-07_1d_20260514T153012Z_a1b2c3d4
+```
+
+`dedup_key` 不包含 `event_batch_id`，用于幂等跳过重复事件。格式包含 source、国家、对象、指标、日期、粒度、限定口径、定位维度、聚合层级、规则和等级，例如：
+
+```text
+clickhouse|ID|feature|credit_score|missing_rate|2026-05-07|1d|approval|iOS|old|app_174|ALL|app_id|GLOBAL_FEATURE_MISSING_RATE|P1
+```
+
+正式写入：
+
+```bash
+curl -X POST 'http://127.0.0.1:8000/api/v1/clickhouse/probe/generate-alert-events?country=ID&object_code=credit_score&metric_code=missing_rate&granularity=1d&stat_date=2026-05-07&dry_run=false'
+```
+
+验证 `/alerts`：
+
+```bash
+curl 'http://127.0.0.1:8000/api/v1/alerts/center?country=ID&page_size=20'
+curl 'http://127.0.0.1:8000/api/v1/alerts/center?country=NG&page_size=1'
+```
+
+重复执行 `dry_run=false` 时，相同 `dedup_key` 的事件会被跳过，返回 `skipped_duplicate_count`，不会重复插入。
+
+清理某个 Stage 5 批次时，应限定 ID 和 ClickHouse-generated dedup key，避免影响 NG seed 数据：
+
+```sql
+DELETE FROM alert_event
+WHERE event_batch_id = '<event_batch_id>'
+  AND country = 'ID'
+  AND dedup_key LIKE 'clickhouse|%';
+```
+
+该闭环仍然是本地模拟生产验证，不代表已经连接真实生产 ClickHouse。
+
+## Alert Detail KPI 与对象取值分布
+
+后端 `/api/v1/alerts/{event_id}` 详情在现有 `distribution / chart_type` 字段之外，增量返回完整 `kpi_cards` 和 `chart_blocks`。
+
+对于 ClickHouse-generated `credit_score / missing_rate` 事件：
+
+- KPI 卡片仍展示 `missing_rate` 等指标结果；
+- `chart_blocks` 表达的是 `credit_score` 对象本身的取值分布，不是 `missing_rate` 指标值的分布；
+- 第一版支持 `missing vs non_missing` 占比；
+- 非缺失值分箱和 baseline distribution 暂不伪造，缺失时返回明确的 `unavailable_reason`；
+- Stage 5 生成的新事件会在 `reason_struct_json.metric_extra` 中保存 `MetricResultDTO.extra_json` 快照，例如 `missing_count / total_count / source_table`，便于详情页展示。
+
+该增强不修改前端、不写 `metric_result`、不重新生成已有 `alert_event`，旧 NG seed 事件仍兼容原有 `distribution` 字段。

@@ -9,6 +9,7 @@ export interface AlertCenterParams {
   country?: string
   level?: string
   keyword?: string
+  source?: 'all' | 'clickhouse' | 'seed'
   page?: number
   page_size?: number
 }

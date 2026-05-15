@@ -43,6 +43,20 @@ export interface AlertCenterItem {
   independent_child_note: string | null
   stat_date: string
   granularity: string
+  source_info?: AlertSourceInfo
+}
+
+export interface AlertSourceInfo {
+  source: 'clickhouse' | 'seed' | string
+  source_label: string
+  source_mode: string
+  event_batch_id: string | null
+  dedup_key?: string | null
+  source_table?: string | null
+  metric_result_persisted?: boolean
+  history_snapshot?: boolean
+  generated_by?: string | null
+  is_legacy_seed: boolean
 }
 
 export interface AlertDimensions {
@@ -84,13 +98,21 @@ export interface AlertDetailEvent {
   rule_code: string | null
   rule_name: string | null
   event_batch_id: string | null
+  source_info?: AlertSourceInfo
 }
 
 export interface KpiCard {
   label: string
+  metric_name?: string
   metric_code: string
   value: number | null
+  formatted_value?: string
   display_value: string
+  has_value?: boolean
+  is_display_only?: boolean
+  is_alert_metric?: boolean
+  unavailable_reason?: string | null
+  baseline_desc?: string
   granularity?: string | null
   baseline?: number | null
   baseline_display?: string
@@ -148,6 +170,7 @@ export interface AlertDetailResponse {
   distribution?: DistributionPayload | null
   chart_type?: 'distribution' | 'group_compare' | 'score_distribution' | string | null
   window_info?: WindowInfo | null
+  source_info?: AlertSourceInfo
   history?: LatestAlert[]
 }
 
