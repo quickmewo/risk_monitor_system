@@ -11,7 +11,7 @@ from evaluator.rule_registry import find_rule_for_result
 METRIC_ORDER: dict[str, list[str]] = {
     "feature": ["psi", "psi_std_4w", "missing_rate", "missing_rate_std_4w", "new_cate_ratio", "lift_deviation", "vif"],
     "model_score": ["auc_baseline_drop", "auc", "z_score_drift", "top10_lift", "psi", "ks", "mean", "std", "skew"],
-    "rule": [],
+    "rule": ["approval_rate", "hit_rate"],
 }
 
 METRIC_LABEL: dict[str, str] = {
@@ -31,6 +31,7 @@ METRIC_LABEL: dict[str, str] = {
     "std": "标准差 σ",
     "skew": "Skew",
     "hit_rate": "命中率",
+    "approval_rate": "通过率",
     "hit_count": "命中笔数",
 }
 
@@ -121,6 +122,8 @@ def parse_extra_json(row: Any) -> dict:
     raw = _value(row, "extra_json")
     if not raw:
         return {}
+    if isinstance(raw, dict):
+        return raw
     try:
         payload = json.loads(raw)
     except Exception:
@@ -257,7 +260,10 @@ def build_kpi_cards(
             event_by_metric[mc] = pe
 
     cards = []
-    for code in metric_order(object_type):
+    card_metric_order = metric_order(object_type)
+    if object_type == "rule" and rows_by_metric:
+        card_metric_order = [code for code in card_metric_order if code in rows_by_metric]
+    for code in card_metric_order:
         row = rows_by_metric.get(code)
         peer = event_by_metric.get(code)
 

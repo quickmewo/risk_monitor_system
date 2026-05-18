@@ -208,7 +208,7 @@ import { getObjectAlerts, getObjectDetail, getObjects, getObjectTrend } from '..
 import type { DimensionOptions, MonitorObject, ObjectAlertItem, ObjectDetailResponse, ObjectTrendResponse, DistributionPayload, KpiCard } from '../api/types'
 import { currentCountry } from '../stores/country'
 
-const SEED_DATE = '2025-05-07'
+const SEED_DATE = '2026-05-07'
 
 const route = useRoute()
 const loading = ref(false)
@@ -409,9 +409,9 @@ function getTrendWindow(endDate: string, granularity: string): string {
 }
 
 function defaultTrendMetric(type: string) {
-  if (type === 'model_score') return 'auc'
+  if (type === 'model_score') return 'mean'
   if (type === 'rule') return 'hit_rate'
-  return 'psi'
+  return 'missing_rate'
 }
 
 function renderChart() {
@@ -503,6 +503,7 @@ async function loadObjects() {
     const res = await getObjects({
       object_type: objectTypeFilter.value || undefined,
       keyword: keyword.value || undefined,
+      source: 'clickhouse',
       page_size: 100,
     })
     objects.value = res.items
@@ -527,6 +528,7 @@ async function loadTrend() {
       end_date: statDate.value,
       granularity: trendGranularity.value,
       metric_code: trendMetric.value,
+      source: 'clickhouse',
       app_id: appFilter.value,
       channel: channelFilter.value,
       customer_group: customerGroupFilter.value,
@@ -546,6 +548,7 @@ async function loadAlerts() {
     const res = await getObjectAlerts(obj.object_type, obj.object_code, {
       end_date: statDate.value,
       granularity: '1d',
+      source: 'clickhouse',
       page_size: 20,
     })
     alertHistory.value = res.items
@@ -563,6 +566,7 @@ async function selectObject(obj: MonitorObject) {
     detail.value = await getObjectDetail(obj.object_type, obj.object_code, {
       stat_date: statDate.value,
       granularity: '1d',
+      source: 'clickhouse',
     })
     trendMetric.value = defaultTrendMetric(detail.value.object.object_type)
     objectStatus.value = { ...objectStatus.value, [objectKey(obj)]: detail.value.latest_status }

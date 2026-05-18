@@ -15,10 +15,12 @@ from app.services.detail_builder import (
 )
 from app.services.alert_source_utils import (
     build_source_info,
+    is_clickhouse_generated,
     normalize_source,
     parse_reason_struct,
     source_filter_condition,
 )
+from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_rows
 from app.services.kpi_card_builder import build_detail_kpi_cards, enrich_kpi_cards_with_chart_blocks
 from app.services.object_distribution_builder import build_chart_blocks
 
@@ -265,6 +267,25 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
             ).order_by(MetricResult.metric_code)
         )
         sibling_rows = sibling_r.scalars().all()
+        if is_clickhouse_generated(ev, reason_struct):
+            try:
+                ch_rows = await build_clickhouse_metric_rows(
+                    object_type=ev.object_type,
+                    object_code=ev.object_code,
+                    stat_date=ev.stat_date,
+                    granularity=ev.granularity,
+                    country=ev.country,
+                    scene=ev.scene,
+                    os=ev.os,
+                    customer_group=ev.customer_group,
+                    app_id=ev.app_id,
+                    channel=ev.channel,
+                    aggregation_level=ev.aggregation_level,
+                )
+            except Exception:
+                ch_rows = []
+            if ch_rows:
+                sibling_rows = ch_rows
 
         # Peer events: visible alert_events sharing the same dimension key
         # (without granularity filter) so that KPI card status reflects the

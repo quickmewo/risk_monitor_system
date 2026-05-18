@@ -22,6 +22,14 @@ from app.services.detail_builder import (
     rule_for_metric,
     serialize_metric_row,
 )
+from app.services.clickhouse_mapping import UnsupportedClickHouseCountry
+from app.services.clickhouse_realtime_metrics import (
+    build_clickhouse_metric_rows,
+    build_clickhouse_trend,
+    get_clickhouse_object,
+    list_clickhouse_objects,
+    normalize_stat_date,
+)
 
 router = APIRouter(prefix="/objects", tags=["objects"])
 
@@ -47,11 +55,18 @@ async def list_objects(
     object_type: Optional[str] = None,
     country: Optional[str] = None,
     keyword: Optional[str] = None,
+    source: str = "clickhouse",
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        if source == "clickhouse":
+            rows = list_clickhouse_objects(country=country, object_type=object_type, keyword=keyword)
+            total = len(rows)
+            offset = (page - 1) * page_size
+            return ok({"total": total, "page": page, "page_size": page_size, "items": rows[offset:offset + page_size]})
+
         c, _ = _country_filter(country)
         filters = []
         if object_type:
@@ -92,12 +107,48 @@ async def object_trend(
     customer_group: str = "ALL",
     app_id: str = "ALL",
     channel: str = "ALL",
+    source: str = "clickhouse",
     db: AsyncSession = Depends(get_db),
 ):
     try:
         c, _ = _country_filter(country)
         rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
         rules = list(rules_r.scalars().all())
+
+        if source == "clickhouse":
+            metric_for_threshold = metric_code.split(",")[0].strip() if metric_code else None
+            points = await build_clickhouse_trend(
+                object_type=object_type,
+                object_code=object_code,
+                metric_code=metric_for_threshold or "",
+                start_date=start_date,
+                end_date=end_date,
+                country=c or "ID",
+            )
+            threshold_rule = rule_for_metric(
+                {
+                    "object_type": object_type,
+                    "object_code": object_code,
+                    "metric_code": metric_for_threshold,
+                    "country": c or "ID",
+                    "scene": scene,
+                    "os": os,
+                    "customer_group": customer_group,
+                    "aggregation_level": aggregation_level,
+                },
+                rules,
+            )
+            if threshold_rule and threshold_rule.direction in {"display_only", "pending"}:
+                threshold_rule = None
+            return ok({
+                "granularity": granularity,
+                "metric_code": metric_for_threshold,
+                "metric_label": metric_label(metric_for_threshold),
+                "p1Threshold": threshold_rule.p1_threshold if threshold_rule else None,
+                "p0Threshold": threshold_rule.p0_threshold if threshold_rule else None,
+                "thresholdUnit": threshold_rule.threshold_unit if threshold_rule else None,
+                "series": [{"metric_code": metric_for_threshold, "points": points}] if points else [],
+            })
 
         filters = [
             MetricResult.object_type == object_type,
@@ -227,10 +278,59 @@ async def object_detail(
     granularity: str = "1d",
     country: Optional[str] = None,
     aggregation_level: str = "ALL",
+    source: str = "clickhouse",
     db: AsyncSession = Depends(get_db),
 ):
     try:
         c, _ = _country_filter(country)
+        if source == "clickhouse":
+            obj = get_clickhouse_object(object_type, object_code, c or "ID")
+            if obj is None:
+                return err(f"ClickHouse object {object_type}/{object_code} not found", code=404)
+            stat_date = normalize_stat_date(stat_date)
+            rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
+            rules = list(rules_r.scalars().all())
+            metric_rows = await build_clickhouse_metric_rows(
+                object_type=object_type,
+                object_code=object_code,
+                stat_date=stat_date,
+                granularity=granularity,
+                country=c or "ID",
+                aggregation_level=aggregation_level,
+            )
+            kpi_cards = build_kpi_cards(object_type, metric_rows, rules)
+            latest_metrics = [serialize_metric_row(row, rules) for row in metric_rows]
+            overall_status = latest_status_for_cards(kpi_cards)
+            chart_type, distribution = pick_distribution(object_type, metric_rows)
+
+            alerts_filters = [AlertEvent.object_type == object_type, AlertEvent.object_code == object_code]
+            if c:
+                alerts_filters.append(AlertEvent.country == c)
+            alerts_r = await db.execute(select(AlertEvent).where(*alerts_filters).order_by(AlertEvent.created_at.desc()).limit(10))
+            latest_alerts = [
+                {
+                    "event_id": ev.id,
+                    "metric_code": ev.metric_code,
+                    "level": ev.level,
+                    "stat_date": ev.stat_date,
+                    "current_value": ev.current_value,
+                    "reason_text": ev.reason_text,
+                    "suppressed_by_event_id": ev.suppressed_by_event_id,
+                    "metric_display": metric_display(ev.metric_code, ev.current_value),
+                    "dimension_display": format_dimension_display(ev),
+                }
+                for ev in alerts_r.scalars().all()
+            ]
+            return ok({
+                "object": obj,
+                "latest_status": overall_status,
+                "kpi_cards": kpi_cards,
+                "latest_metrics": latest_metrics,
+                "latest_alerts": latest_alerts,
+                "distribution": distribution,
+                "chart_type": chart_type,
+            })
+
         obj_r = await db.execute(select(MonitorObject).where(MonitorObject.object_type == object_type, MonitorObject.object_code == object_code))
         obj = obj_r.scalars().first()
         if obj is None:
@@ -291,5 +391,7 @@ async def object_detail(
             "distribution": distribution,
             "chart_type": chart_type,
         })
+    except UnsupportedClickHouseCountry as e:
+        return err(str(e), code=400)
     except Exception as e:
         return err(str(e))

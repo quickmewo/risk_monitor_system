@@ -119,6 +119,21 @@ MODEL_SCORE_KPI_DEFINITIONS: dict[str, dict[str, Any]] = {
     },
 }
 
+RULE_KPI_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "approval_rate": {
+        "calculation_method": "rule__approve = 1 样本数 / 总样本数",
+        "baseline_desc": "ClickHouse 当前窗口聚合",
+        "threshold_text": "按规则配置判断",
+        "is_alert_metric": True,
+    },
+    "hit_rate": {
+        "calculation_method": "规则命中样本数 / 总样本数",
+        "baseline_desc": "ClickHouse 当前窗口聚合",
+        "threshold_text": "按规则配置判断",
+        "is_alert_metric": True,
+    },
+}
+
 
 def build_detail_kpi_cards(
     object_type: str,
@@ -130,7 +145,10 @@ def build_detail_kpi_cards(
     rows_by_metric = _rows_by_metric(metric_rows, event)
     events_by_metric = _events_by_metric(peer_events or [])
     cards = []
-    for code in metric_order(object_type):
+    card_metric_order = metric_order(object_type)
+    if object_type == "rule" and rows_by_metric:
+        card_metric_order = [code for code in card_metric_order if code in rows_by_metric]
+    for code in card_metric_order:
         definition = _definition_for(object_type, code)
         row = rows_by_metric.get(code)
         peer = events_by_metric.get(code)
@@ -287,6 +305,8 @@ def _definition_for(object_type: str, metric_code: str) -> dict:
         return FEATURE_KPI_DEFINITIONS.get(metric_code, {})
     if object_type == "model_score":
         return MODEL_SCORE_KPI_DEFINITIONS.get(metric_code, {})
+    if object_type == "rule":
+        return RULE_KPI_DEFINITIONS.get(metric_code, {})
     return {}
 
 

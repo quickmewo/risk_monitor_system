@@ -37,6 +37,7 @@ from app.services.metric_calculators.data_provider import (
 )
 from app.services.metric_calculators.readiness_checker import check_metric_readiness
 from app.services.metric_calculators.registry import build_default_registry
+from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_report, normalize_stat_date
 
 router = APIRouter(prefix="/clickhouse/probe", tags=["clickhouse-probe"])
 
@@ -408,6 +409,8 @@ async def framework_metric_preview(
         baseline_type=spec.baseline_type,
         extra_params=extra_params,
     )
+
+
     baseline_resolver = BaselineResolver()
     provider = ClickHouseDataProvider(client=get_clickhouse_client(), mapping=mapping)
     readiness = check_metric_readiness(
@@ -443,6 +446,32 @@ async def framework_metric_preview(
             },
             "metric_result": metric_result.model_dump(),
             "readiness": readiness,
+        }
+    )
+
+
+@router.get("/metric-readiness-report")
+async def metric_readiness_report(
+    country: str = Query("ID"),
+    stat_date: str = Query("2026-05-07"),
+):
+    try:
+        mapping = resolve_clickhouse_table(country)
+        normalized_stat_date = normalize_stat_date(stat_date)
+        report = await build_clickhouse_metric_report(stat_date=normalized_stat_date, country=mapping.country)
+    except UnsupportedClickHouseCountry as exc:
+        return _error("unsupported clickhouse country", {"country": country, "error": str(exc)})
+    except ValueError as exc:
+        return _error("invalid stat_date", {"error": str(exc)})
+    except ClickHouseQueryError as exc:
+        return _error("clickhouse query failed", {"connected": False, "error": str(exc)})
+    return ok(
+        {
+            "mode": "clickhouse_metric_readiness_report",
+            "country": mapping.country,
+            "stat_date": normalized_stat_date,
+            "source_table": mapping.as_dict(),
+            "items": report,
         }
     )
 

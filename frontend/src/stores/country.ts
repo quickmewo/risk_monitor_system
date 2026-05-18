@@ -19,7 +19,7 @@ function _read(): string {
   if (stored && ALLOWED.has(stored.trim().toUpperCase())) {
     return stored.trim().toUpperCase()
   }
-  return 'NG'
+  return 'ID'
 }
 
 function _persist(code: string): void {
@@ -30,7 +30,7 @@ export const currentCountry = ref<string>(_read())
 
 export function setCountry(code: string): void {
   const c = code.trim().toUpperCase()
-  currentCountry.value = ALLOWED.has(c) ? c : 'NG'
+  currentCountry.value = ALLOWED.has(c) ? c : 'ID'
   _persist(currentCountry.value)
 }
 

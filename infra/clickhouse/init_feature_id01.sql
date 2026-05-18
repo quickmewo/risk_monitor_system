@@ -18,6 +18,7 @@ CREATE TABLE udp.feature_id01
     app_loan_count Nullable(Int64),
     sms_loan_related Nullable(Int64),
     risk_score_model Nullable(Float64),
+    y_label Nullable(UInt8),
     credit_score Nullable(Float64),
     device_is_rooted Nullable(UInt8),
 
@@ -52,6 +53,7 @@ INSERT INTO udp.feature_id01
     app_loan_count,
     sms_loan_related,
     risk_score_model,
+    y_label,
     credit_score,
     device_is_rooted,
     rule__underage_reject,
@@ -80,6 +82,23 @@ SELECT
         CAST(NULL, 'Nullable(Float64)'),
         CAST(0.08 + ((number * 17) % 900) / 1000 + if(segment = 'old', 0.04, 0) + if(channel = 'FB', 0.03, 0), 'Nullable(Float64)')
     ) AS risk_score_model,
+    if(
+        number % 37 = 0,
+        CAST(NULL, 'Nullable(UInt8)'),
+        CAST(
+            toUInt8(
+                (cityHash64(toUInt64(100000000 + number), concat('req_id01_', toString(number))) % 10000) / 10000.0
+                < least(
+                    0.95,
+                    greatest(
+                        0.05,
+                        0.05 + 0.75 * (0.08 + ((number * 17) % 900) / 1000 + if(segment = 'old', 0.04, 0) + if(channel = 'FB', 0.03, 0))
+                    )
+                )
+            ),
+            'Nullable(UInt8)'
+        )
+    ) AS y_label,
     multiIf(
         ds_idx = 6
             AND scene = 'approval'
