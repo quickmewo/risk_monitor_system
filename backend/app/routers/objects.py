@@ -34,6 +34,15 @@ from app.services.clickhouse_realtime_metrics import (
 router = APIRouter(prefix="/objects", tags=["objects"])
 
 
+def _normalize_source(source: str) -> str | None:
+    normalized = (source or "clickhouse").strip().lower()
+    if normalized == "legacy":
+        return "seed"
+    if normalized in {"clickhouse", "seed"}:
+        return normalized
+    return None
+
+
 def _country_filter(country: Optional[str]) -> tuple[Optional[str], list]:
     """
     Normalize country parameter for filtering.
@@ -61,6 +70,9 @@ async def list_objects(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        source = _normalize_source(source)
+        if source is None:
+            return err("source must be one of: clickhouse, seed, legacy", code=400)
         if source == "clickhouse":
             rows = list_clickhouse_objects(country=country, object_type=object_type, keyword=keyword)
             total = len(rows)
@@ -111,6 +123,9 @@ async def object_trend(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        source = _normalize_source(source)
+        if source is None:
+            return err("source must be one of: clickhouse, seed, legacy", code=400)
         c, _ = _country_filter(country)
         rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
         rules = list(rules_r.scalars().all())
@@ -278,10 +293,18 @@ async def object_detail(
     granularity: str = "1d",
     country: Optional[str] = None,
     aggregation_level: str = "ALL",
+    scene: str = "ALL",
+    os: str = "ALL",
+    customer_group: str = "ALL",
+    app_id: str = "ALL",
+    channel: str = "ALL",
     source: str = "clickhouse",
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        source = _normalize_source(source)
+        if source is None:
+            return err("source must be one of: clickhouse, seed, legacy", code=400)
         c, _ = _country_filter(country)
         if source == "clickhouse":
             obj = get_clickhouse_object(object_type, object_code, c or "ID")
@@ -296,6 +319,11 @@ async def object_detail(
                 stat_date=stat_date,
                 granularity=granularity,
                 country=c or "ID",
+                scene=scene,
+                os=os,
+                customer_group=customer_group,
+                app_id=app_id,
+                channel=channel,
                 aggregation_level=aggregation_level,
             )
             kpi_cards = build_kpi_cards(object_type, metric_rows, rules)

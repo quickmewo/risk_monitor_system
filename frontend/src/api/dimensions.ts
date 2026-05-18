@@ -2,7 +2,10 @@ import type { ApiEnvelope } from './types'
 import client from './client'
 
 export async function getDimensionOptions() {
-  const envelope = await client.get<unknown, ApiEnvelope<import('./types').DimensionOptions>>('/dimensions/options')
+  const envelope = await client.get<unknown, ApiEnvelope<import('./types').DimensionOptions>>(
+    '/dimensions/options',
+    { params: { source: 'clickhouse' } },
+  )
   if (envelope.code !== 0) throw new Error(envelope.message || '获取维度选项失败')
   return envelope.data
 }

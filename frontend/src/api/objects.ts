@@ -22,6 +22,11 @@ export interface ObjectDetailParams {
   country?: string
   source?: 'clickhouse' | 'seed'
   aggregation_level?: string
+  scene?: string
+  os?: string
+  customer_group?: string
+  app_id?: string
+  channel?: string
 }
 
 export async function getObjectDetail(objectType: string, objectCode: string, params?: ObjectDetailParams) {

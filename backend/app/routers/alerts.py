@@ -46,7 +46,7 @@ async def alerts_center(
     country: Optional[str] = None,
     level: Optional[str] = None,
     keyword: Optional[str] = None,
-    source: str = "all",
+    source: str = "clickhouse",
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
@@ -282,10 +282,12 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
                     channel=ev.channel,
                     aggregation_level=ev.aggregation_level,
                 )
-            except Exception:
-                ch_rows = []
-            if ch_rows:
-                sibling_rows = ch_rows
+            except Exception as exc:
+                return err(
+                    "ClickHouse sibling metrics failed",
+                    {"event_id": event_id, "source": "clickhouse", "error": str(exc)},
+                )
+            sibling_rows = ch_rows
 
         # Peer events: visible alert_events sharing the same dimension key
         # (without granularity filter) so that KPI card status reflects the

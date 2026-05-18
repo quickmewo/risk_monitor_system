@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db, AsyncSessionLocal
 from app.models import MonitorObject, MetricResult, AlertEvent
 from app.routers.common import ok, err
+from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
+from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
 
 router = APIRouter(tags=["misc"])
 
@@ -34,10 +36,58 @@ def _normalize_country(country: Optional[str]) -> Optional[str]:
 @router.get("/dimensions/options")
 async def dimension_options(
     country: Optional[str] = None,
+    source: str = "clickhouse",
     db: AsyncSession = Depends(get_db),
 ):
     try:
         c = _normalize_country(country)
+        source = (source or "clickhouse").strip().lower()
+        if source == "legacy":
+            source = "seed"
+        if source not in {"clickhouse", "seed"}:
+            return err("source must be one of: clickhouse, seed, legacy", code=400)
+
+        if source == "clickhouse":
+            c = c or "ID"
+            try:
+                mapping = resolve_clickhouse_table(c)
+            except UnsupportedClickHouseCountry as exc:
+                return err("unsupported clickhouse country", {"country": country, "error": str(exc)})
+
+            client = ClickHouseClient()
+            sql = f"""
+                SELECT
+                    arraySort(groupArrayDistinct(scene)) AS scene,
+                    arraySort(groupArrayDistinct(os)) AS os,
+                    arraySort(groupArrayDistinct(segment)) AS customer_group,
+                    arraySort(groupArrayDistinct(app_id)) AS app_id,
+                    arraySort(groupArrayDistinct(channel)) AS channel,
+                    arraySort(groupArrayDistinct(toString(ds))) AS stat_date
+                FROM {mapping.full_table}
+                FORMAT JSON
+            """
+            try:
+                payload = await client.execute(sql)
+            except ClickHouseQueryError as exc:
+                return err("ClickHouse dimension options failed", {"country": c, "error": str(exc)})
+            row = (payload.get("data") or [{}])[0]
+            return ok({
+                "country": [mapping.country],
+                "scene": row.get("scene") or [],
+                "os": row.get("os") or [],
+                "customer_group": row.get("customer_group") or [],
+                "app_id": row.get("app_id") or [],
+                "channel": row.get("channel") or [],
+                "granularity": ["1d"],
+                "object_type": ["feature", "model_score", "rule"],
+                "metric_code_by_type": {
+                    "feature": ["missing_rate", "psi", "psi_std_4w", "missing_rate_std_4w", "new_cate_ratio", "lift_deviation", "vif"],
+                    "model_score": ["mean", "std", "skew", "auc", "top10_lift", "auc_baseline_drop", "z_score_drift", "psi", "ks"],
+                    "rule": ["approval_rate", "hit_rate"],
+                },
+                "stat_date": row.get("stat_date") or [],
+                "source": "clickhouse",
+            })
 
         # country list: always returns all real countries (never filtered by country param)
         country_vals = await db.execute(
@@ -86,6 +136,7 @@ async def dimension_options(
             "granularity": granularity,
             "object_type": object_type,
             "metric_code_by_type": metric_code_by_type,
+            "source": "seed",
         })
     except Exception as e:
         return err(str(e))

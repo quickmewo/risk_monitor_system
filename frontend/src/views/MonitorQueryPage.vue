@@ -18,6 +18,20 @@
         </div>
       </div>
       <div class="filter-group">
+        <span class="filter-label">场景</span>
+        <select v-model="sceneFilter" class="sel" @change="refreshSelectedDetail">
+          <option value="ALL">ALL</option>
+          <option v-for="scene in dimensions?.scene || []" :key="scene" :value="scene">{{ scene }}</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label">系统</span>
+        <select v-model="osFilter" class="sel" @change="refreshSelectedDetail">
+          <option value="ALL">ALL</option>
+          <option v-for="os in dimensions?.os || []" :key="os" :value="os">{{ os }}</option>
+        </select>
+      </div>
+      <div class="filter-group">
         <span class="filter-label">App</span>
         <select v-model="appFilter" class="sel" @change="refreshSelectedDetail">
           <option value="ALL">ALL</option>
@@ -112,6 +126,8 @@
 
             <div class="context-bar">
               <span class="context-label">当前查询维度</span>
+              <span class="context-pill">{{ sceneFilter === 'ALL' ? 'ALL 场景' : sceneFilter }}</span>
+              <span class="context-pill">{{ osFilter === 'ALL' ? 'ALL 系统' : osFilter }}</span>
               <span class="context-pill">{{ appFilter === 'ALL' ? 'ALL App' : `App ${appFilter}` }}</span>
               <span class="context-pill">{{ channelFilter === 'ALL' ? 'ALL 渠道' : channelFilter }}</span>
               <span class="context-pill">{{ customerGroupFilter === 'ALL' ? 'ALL 客群' : customerGroupFilter }}</span>
@@ -215,6 +231,8 @@ const loading = ref(false)
 const detailLoading = ref(false)
 const objectTypeFilter = ref('')
 const keyword = ref('')
+const sceneFilter = ref('ALL')
+const osFilter = ref('ALL')
 const appFilter = ref('ALL')
 const channelFilter = ref('ALL')
 const customerGroupFilter = ref('ALL')
@@ -295,12 +313,20 @@ const trendMetricOptions = computed<SelectOption[]>(() => {
 })
 const visibleHistoryDimension = computed(() => {
   const tags = [
+    sceneFilter.value === 'ALL' ? 'ALL 场景' : sceneFilter.value,
+    osFilter.value === 'ALL' ? 'ALL 系统' : osFilter.value,
     appFilter.value === 'ALL' ? 'ALL App' : `App ${normalizeDimValue(appFilter.value)}`,
     channelFilter.value === 'ALL' ? 'ALL 渠道' : channelFilter.value,
     customerGroupFilter.value === 'ALL' ? 'ALL 客群' : customerGroupFilter.value,
   ]
   return tags.join(' / ')
 })
+
+function selectedAggregationLevel() {
+  if (appFilter.value !== 'ALL' && channelFilter.value !== 'ALL') return 'app_id+channel'
+  if (appFilter.value !== 'ALL') return 'app_id'
+  return 'ALL'
+}
 
 function objectKey(obj: MonitorObject) {
   return `${obj.object_type}/${obj.object_code}`
@@ -529,6 +555,9 @@ async function loadTrend() {
       granularity: trendGranularity.value,
       metric_code: trendMetric.value,
       source: 'clickhouse',
+      aggregation_level: selectedAggregationLevel(),
+      scene: sceneFilter.value,
+      os: osFilter.value,
       app_id: appFilter.value,
       channel: channelFilter.value,
       customer_group: customerGroupFilter.value,
@@ -567,6 +596,12 @@ async function selectObject(obj: MonitorObject) {
       stat_date: statDate.value,
       granularity: '1d',
       source: 'clickhouse',
+      aggregation_level: selectedAggregationLevel(),
+      scene: sceneFilter.value,
+      os: osFilter.value,
+      customer_group: customerGroupFilter.value,
+      app_id: appFilter.value,
+      channel: channelFilter.value,
     })
     trendMetric.value = defaultTrendMetric(detail.value.object.object_type)
     objectStatus.value = { ...objectStatus.value, [objectKey(obj)]: detail.value.latest_status }
