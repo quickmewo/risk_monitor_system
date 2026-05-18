@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import AlertRuleConfig
 from app.routers.common import ok
+from app.services.detail_builder import rule_for_metric
 from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
 from app.services.clickhouse_alert_event_generator import (
     build_alert_event_generation_plan,
@@ -37,7 +38,13 @@ from app.services.metric_calculators.data_provider import (
 )
 from app.services.metric_calculators.readiness_checker import check_metric_readiness
 from app.services.metric_calculators.registry import build_default_registry
-from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_report, normalize_stat_date
+from app.services.clickhouse_realtime_metrics import (
+    build_expanded_clickhouse_metric_rows,
+    build_clickhouse_metric_report,
+    build_clickhouse_metric_rows,
+    list_clickhouse_objects,
+    normalize_stat_date,
+)
 
 router = APIRouter(prefix="/clickhouse/probe", tags=["clickhouse-probe"])
 
@@ -84,6 +91,110 @@ def _metric_result_preview_summary(items: list) -> dict:
         "os_count": len(os_values),
         "app_count": len(app_ids),
         "channel_count": len(channels),
+    }
+
+
+def _calculation_status(metric_result) -> str:
+    extra = getattr(metric_result, "extra_json", None) or {}
+    return str(extra.get("calculation_status") or "ok")
+
+
+def _is_unavailable_metric(metric_result) -> bool:
+    if getattr(metric_result, "current_value", None) is not None:
+        return False
+    status = _calculation_status(metric_result)
+    return status in {"unavailable", "pending", "unsupported"} or getattr(metric_result, "current_value", None) is None
+
+
+def _dry_run_summary(items: list[dict]) -> dict:
+    summary = {
+        "metric_row_count": len(items),
+        "matched_rule_count": 0,
+        "would_generate_count": 0,
+        "no_rule_count": 0,
+        "normal_count": 0,
+        "p1_count": 0,
+        "p0_count": 0,
+        "display_only_count": 0,
+        "unavailable_count": 0,
+    }
+    for item in items:
+        if item["rule_matched"]:
+            summary["matched_rule_count"] += 1
+        if item["would_generate_alert"]:
+            summary["would_generate_count"] += 1
+        if item["level"] == "no_rule":
+            summary["no_rule_count"] += 1
+        elif item["level"] == "normal":
+            summary["normal_count"] += 1
+        elif item["level"] == "P1":
+            summary["p1_count"] += 1
+        elif item["level"] == "P0":
+            summary["p0_count"] += 1
+        elif item["level"] == "display_only":
+            summary["display_only_count"] += 1
+        if item["unavailable"]:
+            summary["unavailable_count"] += 1
+    return summary
+
+
+def _expanded_dry_run_summary(items: list[dict], metric_rows: list, expansion_meta: dict) -> dict:
+    summary = _dry_run_summary(items)
+    summary.update(
+        {
+            "raw_metric_row_count": len(metric_rows),
+            "visible_alert_count": sum(
+                1 for item in items if item["would_generate_alert"] and not item["suppressed"]
+            ),
+            "suppressed_count": sum(1 for item in items if item["suppressed"]),
+            "scope_count": expansion_meta.get("scope_count", 0),
+            "aggregation_level_counts": expansion_meta.get("aggregation_level_counts", {}),
+        }
+    )
+    return summary
+
+
+def _dry_run_item(item, rules: list[AlertRuleConfig]) -> dict:
+    metric_result = item.metric_result
+    rule = item.rule
+    level = item.level
+    if rule is None:
+        fallback_rule = rule_for_metric(metric_result, rules)
+        if fallback_rule is not None and fallback_rule.direction in {"display_only", "pending"}:
+            rule = fallback_rule
+            level = fallback_rule.direction
+    unavailable = _is_unavailable_metric(metric_result)
+    would_generate = bool(level in {"P0", "P1"} and not unavailable and rule is not None)
+    extra = getattr(metric_result, "extra_json", None) or {}
+    return {
+        "object_type": metric_result.object_type,
+        "object_code": metric_result.object_code,
+        "metric_code": metric_result.metric_code,
+        "stat_date": metric_result.stat_date,
+        "granularity": metric_result.granularity,
+        "country": metric_result.country,
+        "scene": metric_result.scene,
+        "os": metric_result.os,
+        "customer_group": metric_result.customer_group,
+        "app_id": metric_result.app_id,
+        "channel": metric_result.channel,
+        "aggregation_level": metric_result.aggregation_level,
+        "current_value": metric_result.current_value,
+        "sample_count": metric_result.sample_count,
+        "calculation_status": _calculation_status(metric_result),
+        "unavailable": unavailable,
+        "rule_matched": rule is not None,
+        "rule_code": rule.rule_code if rule else None,
+        "rule_level": rule.rule_level if rule else None,
+        "direction": rule.direction if rule else None,
+        "p1_threshold": rule.p1_threshold if rule else None,
+        "p0_threshold": rule.p0_threshold if rule else None,
+        "level": level,
+        "would_generate_alert": would_generate,
+        "reason": None if would_generate else item.reason_text,
+        "suppressed": item.suppression.suppressed,
+        "suppressed_by_preview_id": item.suppression.suppressed_by_preview_id,
+        "extra_json": extra,
     }
 
 
@@ -476,6 +587,109 @@ async def metric_readiness_report(
     )
 
 
+@router.get("/alert-dry-run")
+async def alert_dry_run(
+    country: str = Query("ID"),
+    stat_date: str = Query("2026-05-07"),
+    object_type: str | None = Query(None),
+    object_code: str | None = Query(None),
+    metric_code: str | None = Query(None),
+    granularity: str = Query("1d"),
+    expand_dimensions: bool = Query(False),
+    max_rows: int | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        mapping = resolve_clickhouse_table(country)
+        normalized_stat_date = normalize_stat_date(stat_date)
+    except UnsupportedClickHouseCountry as exc:
+        return _error("unsupported clickhouse country", {"country": country, "error": str(exc)})
+    except ValueError as exc:
+        return _error("invalid stat_date", {"error": str(exc)})
+
+    if granularity != "1d":
+        return _error("unsupported granularity", {"granularity": granularity, "supported": ["1d"]})
+
+    client = get_clickhouse_client()
+    metric_rows = []
+    expansion_meta = {"scope_count": 0, "aggregation_level_counts": {}}
+    try:
+        if expand_dimensions:
+            rules_for_expansion = await db.execute(
+                select(AlertRuleConfig).where(
+                    AlertRuleConfig.rule_status == "active",
+                    AlertRuleConfig.alert_enabled == 1,
+                )
+            )
+            rules = list(rules_for_expansion.scalars().all())
+            metric_rows, expansion_meta = await build_expanded_clickhouse_metric_rows(
+                rules=rules,
+                stat_date=normalized_stat_date,
+                granularity=granularity,
+                country=mapping.country,
+                object_type=object_type,
+                object_code=object_code,
+                metric_code=metric_code,
+                client=client,
+                max_rows=max_rows,
+            )
+        else:
+            objects = list_clickhouse_objects(country=mapping.country, object_type=object_type)
+            if object_code:
+                objects = [item for item in objects if item["object_code"] == object_code]
+            for obj in objects:
+                rows = await build_clickhouse_metric_rows(
+                    object_type=obj["object_type"],
+                    object_code=obj["object_code"],
+                    stat_date=normalized_stat_date,
+                    granularity=granularity,
+                    country=mapping.country,
+                    client=client,
+                )
+                if metric_code:
+                    rows = [row for row in rows if row.metric_code == metric_code]
+                metric_rows.extend(rows)
+    except (ClickHouseQueryError, MetricCalculationError, DataUnavailableError, UnsafeClickHouseIdentifier) as exc:
+        return _error("clickhouse alert dry-run failed", {"error": str(exc)})
+
+    rules_result = await db.execute(
+        select(AlertRuleConfig).where(
+            AlertRuleConfig.rule_status == "active",
+            AlertRuleConfig.alert_enabled == 1,
+        )
+    )
+    rules = list(rules_result.scalars().all())
+    preview_batch_id = f"dry_run_{uuid.uuid4()}"
+    previews = build_alert_previews(metric_rows, rules, preview_batch_id)
+    items = [_dry_run_item(item, rules) for item in previews]
+
+    return ok(
+        {
+            "mode": "clickhouse_alert_dry_run",
+            "read_only": True,
+            "source": "clickhouse",
+            "write_to_alert_event": False,
+            "write_to_metric_result": False,
+            "country": mapping.country,
+            "stat_date": normalized_stat_date,
+            "granularity": granularity,
+            "filters": {
+                "object_type": object_type,
+                "object_code": object_code,
+                "metric_code": metric_code,
+                "expand_dimensions": expand_dimensions,
+                "max_rows": max_rows,
+            },
+            "summary": (
+                _expanded_dry_run_summary(items, metric_rows, expansion_meta)
+                if expand_dimensions
+                else _dry_run_summary(items)
+            ),
+            "items": items,
+        }
+    )
+
+
 @router.get("/alert-preview")
 async def alert_preview(
     country: str = Query("ID"),
@@ -560,8 +774,9 @@ async def alert_preview(
 @router.post("/generate-alert-events")
 async def generate_alert_events(
     country: str = Query("ID"),
-    object_code: str = Query("credit_score"),
-    metric_code: str = Query("missing_rate"),
+    object_type: str | None = Query(None),
+    object_code: str | None = Query(None),
+    metric_code: str | None = Query(None),
     stat_date: str = Query("2026-05-07"),
     granularity: str = Query("1d"),
     dry_run: bool = Query(True),
@@ -569,29 +784,45 @@ async def generate_alert_events(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        normalized_stat_date = _validate_generate_alert_events_params(
-            country=country,
-            object_code=object_code,
-            metric_code=metric_code,
-            granularity=granularity,
-            stat_date=stat_date,
-            demo_mode=demo_mode,
-        )
         mapping = resolve_clickhouse_table(country)
-    except (UnsupportedClickHouseCountry, UnsupportedMetricPreviewParameter) as exc:
+        normalized_stat_date = normalize_stat_date(stat_date)
+    except UnsupportedClickHouseCountry as exc:
         return _error("unsupported alert event generation parameter", {"error": str(exc)})
+    except ValueError as exc:
+        return _error("invalid stat_date", {"error": str(exc)})
+
+    if demo_mode not in (None, ""):
+        return _error("unsupported alert event generation parameter", {"error": "demo_mode results cannot be persisted"})
+    if granularity != "1d":
+        return _error("unsupported granularity", {"granularity": granularity, "supported": ["1d"]})
 
     client = get_clickhouse_client()
-    try:
-        metric_results = await preview_metric_results(
-            client=client,
-            mapping=mapping,
-            object_code=object_code,
-            metric_code=metric_code,
-            stat_date=normalized_stat_date,
+    objects = list_clickhouse_objects(country=mapping.country, object_type=object_type)
+    if object_code:
+        objects = [item for item in objects if item["object_code"] == object_code]
+
+    if not objects:
+        return _error(
+            "no clickhouse monitor object matched filters",
+            {"object_type": object_type, "object_code": object_code},
         )
-    except ClickHouseQueryError as exc:
-        return _error("clickhouse query failed", {"connected": False, "error": str(exc)})
+
+    metric_results = []
+    try:
+        for obj in objects:
+            rows = await build_clickhouse_metric_rows(
+                object_type=obj["object_type"],
+                object_code=obj["object_code"],
+                stat_date=normalized_stat_date,
+                granularity=granularity,
+                country=mapping.country,
+                client=client,
+            )
+            if metric_code:
+                rows = [row for row in rows if row.metric_code == metric_code]
+            metric_results.extend(rows)
+    except (ClickHouseQueryError, MetricCalculationError, DataUnavailableError, UnsafeClickHouseIdentifier) as exc:
+        return _error("clickhouse alert event generation failed", {"error": str(exc)})
 
     rules_result = await db.execute(
         select(AlertRuleConfig).where(
@@ -604,8 +835,8 @@ async def generate_alert_events(
     previews = build_alert_previews(metric_results, rules, preview_batch_id)
     event_batch_id = make_event_batch_id(
         country=mapping.country,
-        object_code=object_code,
-        metric_code=metric_code,
+        object_code=object_code or object_type or "ALL",
+        metric_code=metric_code or "ALL",
         stat_date=normalized_stat_date,
         granularity=granularity,
     )
@@ -640,6 +871,7 @@ async def generate_alert_events(
                 "write_to_metric_result": False,
                 "write_to_alert_event": False,
                 "country": mapping.country,
+                "object_type": object_type,
                 "object_code": object_code,
                 "metric_code": metric_code,
                 "granularity": granularity,
@@ -666,6 +898,7 @@ async def generate_alert_events(
             "write_to_metric_result": False,
             "write_to_alert_event": True,
             "country": mapping.country,
+            "object_type": object_type,
             "object_code": object_code,
             "metric_code": metric_code,
             "granularity": granularity,

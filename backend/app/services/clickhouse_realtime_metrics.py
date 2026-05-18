@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import product
 from typing import Any
 
 from app.schemas.metric_result_dto import MetricResultDTO
@@ -174,6 +175,98 @@ async def build_clickhouse_metric_rows(
     return rows
 
 
+async def build_expanded_clickhouse_metric_rows(
+    *,
+    rules: list,
+    stat_date: str,
+    granularity: str = "1d",
+    country: str | None = "ID",
+    object_type: str | None = None,
+    object_code: str | None = None,
+    metric_code: str | None = None,
+    client: ClickHouseClient | None = None,
+    max_rows: int | None = None,
+) -> tuple[list[MetricResultDTO], dict[str, Any]]:
+    """Build metric rows by expanding rule analysis scopes and locate hierarchy.
+
+    Rules express the intended evaluation shape:
+    analysis_scope_dimensions fixes scene/os/customer_group, while
+    aggregation_hierarchy controls ALL -> app_id -> app_id+channel drilldown.
+    """
+    if granularity != "1d":
+        return [], _expanded_meta([])
+
+    mapping = resolve_clickhouse_table(country)
+    client = client or ClickHouseClient()
+    objects = list_clickhouse_objects(country=mapping.country, object_type=object_type)
+    if object_code:
+        objects = [item for item in objects if item["object_code"] == object_code]
+
+    rows: list[MetricResultDTO] = []
+    emitted: set[tuple] = set()
+    scope_keys: set[tuple[str, str, str]] = set()
+
+    for obj in objects:
+        object_rules = _rules_for_object(
+            rules=rules,
+            object_type=obj["object_type"],
+            object_code=obj["object_code"],
+            metric_code=metric_code,
+        )
+        for rule in object_rules:
+            scopes = await _analysis_scopes_for_rule(
+                client=client,
+                mapping=mapping,
+                rule=rule,
+                stat_date=stat_date,
+            )
+            levels = _hierarchy_levels(getattr(rule, "aggregation_hierarchy", None))
+            for scope in scopes:
+                scope_keys.add((scope["scene"], scope["os"], scope["customer_group"]))
+                locate_rows = await _locate_rows_for_scope(
+                    client=client,
+                    mapping=mapping,
+                    stat_date=stat_date,
+                    scope=scope,
+                    levels=levels,
+                )
+                for locate in locate_rows:
+                    key = (
+                        obj["object_type"],
+                        obj["object_code"],
+                        rule.metric_code,
+                        scope["scene"],
+                        scope["os"],
+                        scope["customer_group"],
+                        locate["aggregation_level"],
+                        locate["app_id"],
+                        locate["channel"],
+                    )
+                    if key in emitted:
+                        continue
+                    emitted.add(key)
+                    metric_rows = await build_clickhouse_metric_rows(
+                        object_type=obj["object_type"],
+                        object_code=obj["object_code"],
+                        stat_date=stat_date,
+                        granularity=granularity,
+                        country=mapping.country,
+                        scene=scope["scene"],
+                        os=scope["os"],
+                        customer_group=scope["customer_group"],
+                        app_id=locate["app_id"],
+                        channel=locate["channel"],
+                        aggregation_level=locate["aggregation_level"],
+                        client=client,
+                    )
+                    metric_rows = [row for row in metric_rows if row.metric_code == rule.metric_code]
+                    rows.extend(metric_rows)
+                    if max_rows is not None and len(rows) >= max_rows:
+                        return rows[:max_rows], _expanded_meta(rows[:max_rows], scope_keys)
+
+    return rows, _expanded_meta(rows, scope_keys)
+
+
 async def build_clickhouse_metric_report(stat_date: str, country: str | None = "ID") -> list[dict]:
     rows: list[dict] = []
     for obj in list_clickhouse_objects(country=country):
@@ -203,6 +296,175 @@ async def build_clickhouse_metric_report(stat_date: str, country: str | None = "
             )
         rows.extend(issue.as_dict() for issue in _known_unavailable_metrics(obj["object_type"], obj["object_code"]))
     return rows
+
+
+def _rules_for_object(
+    *,
+    rules: list,
+    object_type: str,
+    object_code: str,
+    metric_code: str | None,
+) -> list:
+    result = []
+    for rule in rules:
+        if getattr(rule, "rule_status", None) != "active":
+            continue
+        if getattr(rule, "alert_enabled", None) != 1:
+            continue
+        if rule.object_type != object_type:
+            continue
+        if rule.object_code not in {object_code, "ALL"}:
+            continue
+        if metric_code and rule.metric_code != metric_code:
+            continue
+        if not rule.aggregation_hierarchy:
+            continue
+        result.append(rule)
+    return result
+
+
+async def _analysis_scopes_for_rule(
+    *,
+    client: ClickHouseClient,
+    mapping: ClickHouseTableMapping,
+    rule,
+    stat_date: str,
+) -> list[dict[str, str]]:
+    dimensions = _dimension_list(getattr(rule, "analysis_scope_dimensions", None))
+    if not dimensions:
+        return [{"scene": "ALL", "os": "ALL", "customer_group": "ALL"}]
+
+    values_by_dimension: dict[str, list[str]] = {}
+    for dimension in dimensions:
+        if dimension not in {"scene", "os", "customer_group"}:
+            continue
+        values_by_dimension[dimension] = await _distinct_dimension_values(
+            client=client,
+            mapping=mapping,
+            stat_date=stat_date,
+            dimension=dimension,
+        )
+
+    scenes = values_by_dimension.get("scene") or ["ALL"]
+    os_values = values_by_dimension.get("os") or ["ALL"]
+    customer_groups = values_by_dimension.get("customer_group") or ["ALL"]
+    return [
+        {"scene": scene, "os": os_value, "customer_group": customer_group}
+        for scene, os_value, customer_group in product(scenes, os_values, customer_groups)
+    ]
+
+
+async def _distinct_dimension_values(
+    *,
+    client: ClickHouseClient,
+    mapping: ClickHouseTableMapping,
+    stat_date: str,
+    dimension: str,
+) -> list[str]:
+    column = {"scene": "scene", "os": "os", "customer_group": "segment"}[dimension]
+    payload = await client.execute(
+        f"""
+            SELECT DISTINCT {column} AS value
+            FROM {mapping.full_table}
+            WHERE ds = toDate({{stat_date:String}})
+              AND {column} IS NOT NULL
+              AND {column} != ''
+            ORDER BY value
+            FORMAT JSON
+        """,
+        {"stat_date": stat_date},
+    )
+    return [str(row["value"]) for row in payload.get("data", []) if row.get("value") not in (None, "")]
+
+
+async def _locate_rows_for_scope(
+    *,
+    client: ClickHouseClient,
+    mapping: ClickHouseTableMapping,
+    stat_date: str,
+    scope: dict[str, str],
+    levels: list[str],
+) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    if "ALL" in levels:
+        rows.append({"aggregation_level": "ALL", "app_id": "ALL", "channel": "ALL"})
+    if "app_id" in levels:
+        for app_id in await _distinct_app_ids(client=client, mapping=mapping, stat_date=stat_date, scope=scope):
+            rows.append({"aggregation_level": "app_id", "app_id": app_id, "channel": "ALL"})
+    if "app_id+channel" in levels:
+        for pair in await _distinct_app_channel_pairs(client=client, mapping=mapping, stat_date=stat_date, scope=scope):
+            rows.append({"aggregation_level": "app_id+channel", "app_id": pair["app_id"], "channel": pair["channel"]})
+    return rows
+
+
+async def _distinct_app_ids(
+    *,
+    client: ClickHouseClient,
+    mapping: ClickHouseTableMapping,
+    stat_date: str,
+    scope: dict[str, str],
+) -> list[str]:
+    payload = await client.execute(
+        f"""
+            SELECT DISTINCT app_id AS app_id
+            FROM {mapping.full_table}
+            WHERE ds = toDate({{stat_date:String}})
+              AND {_dimension_where_clause(scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
+              AND app_id IS NOT NULL
+              AND app_id != ''
+            ORDER BY app_id
+            FORMAT JSON
+        """,
+        {"stat_date": stat_date, **_where_params(scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")},
+    )
+    return [str(row["app_id"]) for row in payload.get("data", []) if row.get("app_id") not in (None, "")]
+
+
+async def _distinct_app_channel_pairs(
+    *,
+    client: ClickHouseClient,
+    mapping: ClickHouseTableMapping,
+    stat_date: str,
+    scope: dict[str, str],
+) -> list[dict[str, str]]:
+    payload = await client.execute(
+        f"""
+            SELECT DISTINCT app_id AS app_id, channel AS channel
+            FROM {mapping.full_table}
+            WHERE ds = toDate({{stat_date:String}})
+              AND {_dimension_where_clause(scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
+              AND app_id IS NOT NULL
+              AND app_id != ''
+              AND channel IS NOT NULL
+              AND channel != ''
+            ORDER BY app_id, channel
+            FORMAT JSON
+        """,
+        {"stat_date": stat_date, **_where_params(scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")},
+    )
+    return [
+        {"app_id": str(row["app_id"]), "channel": str(row["channel"])}
+        for row in payload.get("data", [])
+        if row.get("app_id") not in (None, "") and row.get("channel") not in (None, "")
+    ]
+
+
+def _dimension_list(value: str | None) -> list[str]:
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def _hierarchy_levels(value: str | None) -> list[str]:
+    return [item.strip() for item in (value or "").split(">") if item.strip()]
+
+
+def _expanded_meta(rows: list[MetricResultDTO], scope_keys: set[tuple[str, str, str]] | None = None) -> dict[str, Any]:
+    aggregation_level_counts: dict[str, int] = {}
+    for row in rows:
+        aggregation_level_counts[row.aggregation_level] = aggregation_level_counts.get(row.aggregation_level, 0) + 1
+    return {
+        "scope_count": len(scope_keys or {(row.scene, row.os, row.customer_group) for row in rows}),
+        "aggregation_level_counts": aggregation_level_counts,
+    }
 
 
 async def build_clickhouse_trend(
