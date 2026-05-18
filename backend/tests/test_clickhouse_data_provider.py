@@ -125,6 +125,40 @@ async def test_rule_rate_stats_infers_hit_rate_column_from_object_code():
     assert "countIf(rule__high_risk_reject = 1)" in provider.client.queries[0]
 
 
+async def test_score_label_pairs_queries_clickhouse_with_safe_columns_and_filters():
+    provider = _provider(
+        {
+            "data": [
+                {"score": 0.83, "label": 1},
+                {"score": 0.22, "label": 0},
+            ]
+        }
+    )
+
+    pairs = await provider.get_score_label_pairs(
+        _request(
+            object_type="model_score",
+            object_code="risk_score_model",
+            metric_code="auc",
+            source_column="risk_score_model",
+            extra_params={"label_column": "y_label"},
+            app_id="app_175",
+        )
+    )
+
+    assert pairs == [{"score": 0.83, "label": 1}, {"score": 0.22, "label": 0}]
+    query = provider.client.queries[0]
+    params = provider.client.params[0]
+    assert "FROM udp.feature_id01" in query
+    assert "toFloat64(risk_score_model) AS score" in query
+    assert "toUInt8(y_label) AS label" in query
+    assert "risk_score_model IS NOT NULL" in query
+    assert "y_label IS NOT NULL" in query
+    assert "y_label IN (0, 1)" in query
+    assert "app_id = {app_id:String}" in query
+    assert params["app_id"] == "app_175"
+
+
 async def test_source_column_rejects_unsafe_identifier():
     provider = _provider({"data": []})
 
@@ -143,5 +177,35 @@ async def test_rule_column_rejects_unsafe_identifier():
                 metric_code="hit_rate",
                 source_column=None,
                 extra_params={"rule_column": "rule__high_risk_reject;DROP"},
+            )
+        )
+
+
+async def test_score_label_pairs_rejects_unsafe_source_column():
+    provider = _provider({"data": []})
+
+    with pytest.raises(UnsafeClickHouseIdentifier):
+        await provider.get_score_label_pairs(
+            _request(
+                object_type="model_score",
+                object_code="risk_score_model",
+                metric_code="auc",
+                source_column="risk_score_model;DROP",
+                extra_params={"label_column": "y_label"},
+            )
+        )
+
+
+async def test_score_label_pairs_rejects_unsafe_label_column():
+    provider = _provider({"data": []})
+
+    with pytest.raises(UnsafeClickHouseIdentifier):
+        await provider.get_score_label_pairs(
+            _request(
+                object_type="model_score",
+                object_code="risk_score_model",
+                metric_code="auc",
+                source_column="risk_score_model",
+                extra_params={"label_column": "y_label;DROP"},
             )
         )

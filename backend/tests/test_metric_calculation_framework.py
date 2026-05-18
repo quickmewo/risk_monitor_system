@@ -10,7 +10,14 @@ from app.services.metric_calculators.baseline_resolver import BaselineResolver
 from app.services.metric_calculators.data_provider import FakeDataProvider
 from app.services.metric_calculators.feature_psi_calculator import calculate_psi_from_bins
 from app.services.metric_calculators.model_score_drift_calculator import calculate_z_score_drift
-from app.services.metric_calculators.model_score_performance_calculator import calculate_auc_baseline_drop
+from app.services.metric_calculators.model_score_performance_calculator import (
+    AucCalculator,
+    Top10LiftCalculator,
+    UnsupportedPerformanceCalculator,
+    calculate_auc_baseline_drop,
+    calculate_auc_from_pairs,
+    calculate_top10_lift_from_pairs,
+)
 from app.services.metric_calculators.readiness_checker import check_metric_readiness
 from app.services.metric_calculators.registry import build_default_registry
 
@@ -164,6 +171,110 @@ async def test_ks_registered_as_display_only_placeholder():
     assert dto.current_value is None
     assert dto.extra_json["is_display_only"] is True
     assert dto.extra_json["should_generate_alert"] is False
+    assert dto.extra_json["unavailable_reason"] == "calculator placeholder / not implemented"
+
+
+def test_auc_from_pairs_treats_label_one_as_bad_sample():
+    result = calculate_auc_from_pairs(
+        [
+            {"score": 0.95, "label": 1},
+            {"score": 0.85, "label": 1},
+            {"score": 0.30, "label": 0},
+            {"score": 0.10, "label": 0},
+        ],
+        positive_label=1,
+    )
+
+    assert result["status"] == CalculationStatus.OK
+    assert result["auc"] > 0.5
+
+
+def test_auc_from_pairs_single_label_class_unavailable():
+    result = calculate_auc_from_pairs(
+        [{"score": 0.95, "label": 1}, {"score": 0.85, "label": 1}],
+        positive_label=1,
+    )
+
+    assert result["status"] == CalculationStatus.UNAVAILABLE
+    assert result["unavailable_reason"] == "only one label class present"
+
+
+async def test_auc_calculator_builds_dto_from_score_label_pairs():
+    registry = build_default_registry()
+    calculator = registry.get_calculator("model_score", "auc")
+    provider = FakeDataProvider(
+        score_label_pairs=[
+            {"score": 0.95, "label": 1},
+            {"score": 0.85, "label": 1},
+            {"score": 0.30, "label": 0},
+            {"score": 0.10, "label": 0},
+        ]
+    )
+    request = _request(
+        object_type="model_score",
+        object_code="risk_score_model",
+        metric_code="auc",
+        source_column="risk_score_model",
+        baseline_type="none",
+        extra_params={
+            "label_column": "y_label",
+            "positive_label": 1,
+            "positive_label_meaning": "bad_sample",
+            "score_direction": "higher_risk",
+        },
+    )
+
+    dto = await calculator.calculate(request, provider, BaselineResolver())
+
+    assert dto.current_value > 0.5
+    assert dto.sample_count == 4
+    assert dto.extra_json["positive_label_meaning"] == "bad_sample"
+    assert dto.extra_json["score_direction"] == "higher_risk"
+
+
+def test_top10_lift_from_pairs_uses_highest_risk_scores():
+    pairs = [{"score": 0.99, "label": 1}] + [
+        {"score": 0.5 - idx * 0.01, "label": 0 if idx < 8 else 1}
+        for idx in range(9)
+    ]
+    result = calculate_top10_lift_from_pairs(pairs, positive_label=1)
+
+    assert result["status"] == CalculationStatus.OK
+    assert result["top10_lift"] > 1
+    assert result["top10_bad_rate"] == 1
+
+
+def test_top10_lift_overall_bad_rate_zero_unavailable():
+    result = calculate_top10_lift_from_pairs(
+        [{"score": 0.8, "label": 0}, {"score": 0.3, "label": 0}],
+        positive_label=1,
+    )
+
+    assert result["status"] == CalculationStatus.UNAVAILABLE
+    assert result["unavailable_reason"] == "overall_bad_rate is 0"
+
+
+async def test_top10_lift_calculator_builds_dto():
+    registry = build_default_registry()
+    calculator = registry.get_calculator("model_score", "top10_lift")
+    provider = FakeDataProvider(
+        score_label_pairs=[{"score": 0.99, "label": 1}]
+        + [{"score": 0.5 - idx * 0.01, "label": 0 if idx < 8 else 1} for idx in range(9)]
+    )
+    request = _request(
+        object_type="model_score",
+        object_code="risk_score_model",
+        metric_code="top10_lift",
+        source_column="risk_score_model",
+        baseline_type="none",
+        extra_params={"label_column": "y_label", "positive_label": 1},
+    )
+
+    dto = await calculator.calculate(request, provider, BaselineResolver())
+
+    assert dto.current_value > 1
+    assert dto.sample_count == 10
+    assert dto.extra_json["top10_bad_rate"] == 1
 
 
 def test_psi_pure_function_calculates_and_aligns_bins():
@@ -466,6 +577,42 @@ async def test_auc_baseline_drop_calculator_builds_dto():
     assert dto.extra_json["should_generate_alert"] is True
 
 
+async def test_auc_baseline_drop_missing_baseline_auc_unavailable():
+    registry = build_default_registry()
+    calculator = registry.get_calculator("model_score", "auc_baseline_drop")
+    request = _request(
+        object_type="model_score",
+        object_code="risk_score_model",
+        metric_code="auc_baseline_drop",
+        source_column="risk_score_model",
+        baseline_type="model_online_auc",
+        extra_params={"label_column": "y_label", "positive_label": 1},
+    )
+
+    dto = await calculator.calculate(request, FakeDataProvider(), BaselineResolver())
+
+    assert dto.current_value is None
+    assert dto.extra_json["unavailable_reason"] == "missing baseline_auc"
+
+
+async def test_z_score_drift_missing_baseline_config_reason_is_specific():
+    registry = build_default_registry()
+    calculator = registry.get_calculator("model_score", "z_score_drift")
+    provider = FakeDataProvider(score_summary_stats={"mean": 0.62, "non_null_count": 100})
+    request = _request(
+        object_type="model_score",
+        object_code="risk_score_model",
+        metric_code="z_score_drift",
+        source_column="risk_score_model",
+        baseline_type="baseline_score_mean_std",
+    )
+
+    dto = await calculator.calculate(request, provider, BaselineResolver())
+
+    assert dto.current_value is None
+    assert dto.extra_json["unavailable_reason"] == "missing baseline_score_mean/baseline_score_std"
+
+
 def test_display_only_and_placeholder_specs():
     registry = build_default_registry()
 
@@ -482,14 +629,16 @@ def test_display_only_and_placeholder_specs():
 
     for object_type, metric_code in [
         ("feature", "lift_deviation"),
-        ("model_score", "auc"),
-        ("model_score", "top10_lift"),
         ("rule", "reject_rate"),
     ]:
         spec = registry.get_spec(object_type, metric_code)
         assert spec.is_display_only is False
         assert spec.should_generate_alert is True
         assert spec.notes
+
+    assert isinstance(registry.get_calculator("model_score", "auc"), AucCalculator)
+    assert isinstance(registry.get_calculator("model_score", "top10_lift"), Top10LiftCalculator)
+    assert isinstance(registry.get_calculator("model_score", "ks"), UnsupportedPerformanceCalculator)
 
 
 def test_readiness_checker_first_batch_ready():

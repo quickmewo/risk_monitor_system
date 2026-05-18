@@ -324,7 +324,17 @@ async def _model_score_rows(
     aggregation_level: str,
 ) -> list[MetricResultDTO]:
     rows = []
-    for code in ("mean", "std", "skew"):
+    for code in ("mean", "std", "skew", "auc", "top10_lift"):
+        extra_params = (
+            {
+                "label_column": "y_label",
+                "positive_label": 1,
+                "positive_label_meaning": "bad_sample",
+                "score_direction": "higher_risk",
+            }
+            if code in {"auc", "top10_lift"}
+            else None
+        )
         rows.append(
             await _framework_metric(
                 client=client,
@@ -340,6 +350,7 @@ async def _model_score_rows(
                 channel=channel,
                 aggregation_level=aggregation_level,
                 source_column="risk_score_model",
+                extra_params=extra_params,
             )
         )
     return rows
@@ -624,12 +635,10 @@ def _known_unavailable_metrics(object_type: str, object_code: str) -> list[Realt
         ]
     if object_type == "model_score" and object_code == "risk_score_model":
         return [
-            RealtimeMetricIssue(object_type, object_code, "auc_baseline_drop", "model_online_auc", False, ["CH mock 缺少 label / baseline config"]),
-            RealtimeMetricIssue(object_type, object_code, "auc", None, False, ["CH mock 缺少 label"]),
+            RealtimeMetricIssue(object_type, object_code, "auc_baseline_drop", "model_online_auc", False, ["missing baseline_auc"]),
             RealtimeMetricIssue(object_type, object_code, "z_score_drift", "baseline_score_mean_std", False, ["CH mock 缺少 baseline_score_mean/std config"]),
-            RealtimeMetricIssue(object_type, object_code, "top10_lift", "model_top10_lift", False, ["CH mock 缺少 label"]),
             RealtimeMetricIssue(object_type, object_code, "psi", "score_distribution_baseline", True, ["模型分 PSI baseline distribution 尚未实现"]),
-            RealtimeMetricIssue(object_type, object_code, "ks", None, True, ["CH mock 缺少 label"]),
+            RealtimeMetricIssue(object_type, object_code, "ks", None, True, ["calculator placeholder / not implemented"]),
         ]
     return []
 

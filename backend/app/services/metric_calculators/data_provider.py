@@ -78,6 +78,7 @@ class FakeDataProvider(DataProvider):
     baseline_config: dict[str, Any] = field(default_factory=dict)
     feature_vif: dict[str, Any] = field(default_factory=dict)
     model_ks: dict[str, Any] = field(default_factory=dict)
+    score_label_pairs: list[dict[str, Any]] = field(default_factory=list)
 
     async def get_feature_missing_stats(self, request: MetricCalculationRequest) -> dict[str, Any]:
         if not self.missing_stats:
@@ -120,6 +121,11 @@ class FakeDataProvider(DataProvider):
         if not self.rule_rate_stats:
             raise DataUnavailableError("rule rate stats are not available")
         return self.rule_rate_stats
+
+    async def get_score_label_pairs(self, request: MetricCalculationRequest) -> list[dict[str, Any]]:
+        if not self.score_label_pairs:
+            raise DataUnavailableError("score/label pairs are not available")
+        return self.score_label_pairs
 
     async def get_baseline_config(
         self,
@@ -225,6 +231,30 @@ class ClickHouseDataProvider(DataProvider):
             "total_count": int(row.get("total_count") or 0),
             "rate": row.get("rate"),
         }
+
+    async def get_score_label_pairs(self, request: MetricCalculationRequest) -> list[dict[str, Any]]:
+        if self.client is None:
+            raise DataUnavailableError("ClickHouse client is not configured")
+        score_column = _validate_column(request.source_column or request.object_code)
+        label_column = _validate_column(request.extra_params.get("label_column"))
+        payload = await self.client.execute(
+            f"""
+                SELECT
+                    toFloat64({score_column}) AS score,
+                    toUInt8({label_column}) AS label
+                FROM {self._full_table()}
+                WHERE {_where_clause(request)}
+                  AND {score_column} IS NOT NULL
+                  AND {label_column} IS NOT NULL
+                  AND {label_column} IN (0, 1)
+                FORMAT JSON
+            """,
+            _where_params(request),
+        )
+        return [
+            {"score": float(row["score"]), "label": int(row["label"])}
+            for row in payload.get("data", [])
+        ]
 
     async def _first_row(self, query: str, params: dict[str, Any]) -> dict[str, Any]:
         if self.client is None:

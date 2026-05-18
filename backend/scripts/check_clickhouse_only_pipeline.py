@@ -115,6 +115,12 @@ class MetricCheck:
     baseline_code: str | None
     baseline_exists: bool
     distribution_exists: bool
+    label_column: str | None
+    label_exists: bool | None
+    positive_label: int | None
+    positive_label_meaning: str | None
+    score_direction: str | None
+    label_distribution: dict[str, Any] | None
     extra_json: dict[str, Any]
 
 
@@ -172,6 +178,15 @@ async def _calculate_registry_metric(
     mapping = resolve_clickhouse_table(country)
     source_column = SOURCE_COLUMN_BY_OBJECT.get((object_type, object_code))
     extra_params = {}
+    if object_type == "model_score" and object_code == "risk_score_model":
+        extra_params.update(
+            {
+                "label_column": "y_label",
+                "positive_label": 1,
+                "positive_label_meaning": "bad_sample",
+                "score_direction": "higher_risk",
+            }
+        )
     rule_column = RULE_COLUMN_BY_OBJECT.get((object_type, object_code))
     if rule_column:
         extra_params["rule_column"] = rule_column
@@ -216,6 +231,7 @@ async def _calculate_registry_metric(
 
 async def _metric_checks(country: str, stat_date: str, granularity: str) -> list[MetricCheck]:
     client = ClickHouseClient()
+    label_profile = await _label_profile(country, stat_date)
     checks: list[MetricCheck] = []
     for obj in list_clickhouse_objects(country=country):
         object_type = obj["object_type"]
@@ -247,6 +263,7 @@ async def _metric_checks(country: str, stat_date: str, granularity: str) -> list
             )
             status, unavailable_reason = _status_from_metric(display_metric, fallback_reason)
             extra = display_metric.extra_json if display_metric else {}
+            model_score_label_profile = label_profile if object_type == "model_score" and object_code == "risk_score_model" else None
             checks.append(
                 MetricCheck(
                     object_type=object_type,
@@ -267,10 +284,61 @@ async def _metric_checks(country: str, stat_date: str, granularity: str) -> list
                     baseline_code=display_metric.baseline_code if display_metric else None,
                     baseline_exists=bool(display_metric and (display_metric.baseline_value is not None or extra.get("baseline_window"))),
                     distribution_exists=bool(extra.get("distribution") or extra.get("current_distribution_bins")),
+                    label_column=model_score_label_profile.get("label_column") if model_score_label_profile else None,
+                    label_exists=model_score_label_profile.get("label_exists") if model_score_label_profile else None,
+                    positive_label=model_score_label_profile.get("positive_label") if model_score_label_profile else None,
+                    positive_label_meaning=model_score_label_profile.get("positive_label_meaning") if model_score_label_profile else None,
+                    score_direction=model_score_label_profile.get("score_direction") if model_score_label_profile else None,
+                    label_distribution=model_score_label_profile.get("label_distribution") if model_score_label_profile else None,
                     extra_json=extra,
                 )
             )
     return checks
+
+
+async def _label_profile(country: str, stat_date: str) -> dict[str, Any]:
+    mapping = resolve_clickhouse_table(country)
+    client = ClickHouseClient()
+    label_column = "y_label"
+    columns_payload = await client.execute(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON")
+    label_exists = any(row.get("name") == label_column for row in columns_payload.get("data", []))
+    profile = {
+        "label_column": label_column,
+        "label_exists": label_exists,
+        "positive_label": 1,
+        "positive_label_meaning": "bad_sample",
+        "score_direction": "higher_risk",
+        "label_distribution": {
+            "bad_count": 0,
+            "good_count": 0,
+            "bad_rate": None,
+        },
+    }
+    if not label_exists:
+        return profile
+
+    payload = await client.execute(
+        f"""
+            SELECT
+                countIf({label_column} = 1) AS bad_count,
+                countIf({label_column} = 0) AS good_count,
+                countIf({label_column} = 1) / nullIf(countIf({label_column} IN (0, 1)), 0) AS bad_rate
+            FROM {mapping.full_table}
+            WHERE ds = toDate({{stat_date:String}})
+              AND risk_score_model IS NOT NULL
+              AND {label_column} IS NOT NULL
+              AND {label_column} IN (0, 1)
+            FORMAT JSON
+        """,
+        params={"stat_date": stat_date},
+    )
+    row = (payload.get("data") or [{}])[0]
+    profile["label_distribution"] = {
+        "bad_count": int(row.get("bad_count") or 0),
+        "good_count": int(row.get("good_count") or 0),
+        "bad_rate": row.get("bad_rate"),
+    }
+    return profile
 
 
 async def _dimension_coverage(country: str, stat_date: str) -> dict[str, Any]:
@@ -545,6 +613,7 @@ async def main() -> int:
     stat_date = _normalize_date(args.stat_date)
     objects = list_clickhouse_objects(country=country)
     try:
+        label_profile = await _label_profile(country, stat_date)
         checks = await _metric_checks(country, stat_date, args.granularity)
         dimension_coverage = await _dimension_coverage(country, stat_date)
         provider_readiness = _provider_readiness(checks, args.granularity)
@@ -552,6 +621,14 @@ async def main() -> int:
         aggregation_consistency = _aggregation_consistency(dimension_coverage, alert_generation_check)
         connection_error = None
     except ClickHouseQueryError as exc:
+        label_profile = {
+            "label_column": "y_label",
+            "label_exists": False,
+            "positive_label": 1,
+            "positive_label_meaning": "bad_sample",
+            "score_direction": "higher_risk",
+            "label_distribution": {"bad_count": 0, "good_count": 0, "bad_rate": None},
+        }
         checks = []
         dimension_coverage = {"leaf_dimension_count": 0, "all_parent_count": 0, "app_parent_count": 0, "unsafe_collapse_count": 0, "checks": []}
         provider_readiness = _provider_readiness(checks, args.granularity)
@@ -580,6 +657,7 @@ async def main() -> int:
             "unexpanded_dimension_count": dimension_coverage["unsafe_collapse_count"],
         },
         "objects": objects,
+        "label_readiness": label_profile,
         "metrics": [asdict(item) for item in checks],
         "provider_readiness": provider_readiness,
         "alert_generation_check": alert_generation_check,

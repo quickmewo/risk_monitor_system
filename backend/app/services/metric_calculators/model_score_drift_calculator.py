@@ -50,6 +50,7 @@ class ModelScoreDriftCalculator(MetricCalculator):
             stats = await data_provider.get_score_summary_stats(request)
             config = await data_provider.get_baseline_config(request, baseline_spec)
         except DataUnavailableError as exc:
+            reason = "missing baseline_score_mean/baseline_score_std" if "baseline config" in str(exc) else str(exc)
             return build_metric_result_dto(
                 request,
                 current_value=None,
@@ -57,7 +58,22 @@ class ModelScoreDriftCalculator(MetricCalculator):
                 baseline_code=baseline_spec.baseline_code,
                 extra_json={
                     "calculation_status": CalculationStatus.UNAVAILABLE.value,
-                    "unavailable_reason": str(exc),
+                    "unavailable_reason": reason,
+                    "is_alert_metric": True,
+                    "is_display_only": False,
+                    "should_generate_alert": True,
+                },
+            )
+
+        if config.get("baseline_score_mean") is None or config.get("baseline_score_std") is None:
+            return build_metric_result_dto(
+                request,
+                current_value=None,
+                sample_count=stats.get("non_null_count"),
+                baseline_code=baseline_spec.baseline_code,
+                extra_json={
+                    "calculation_status": CalculationStatus.UNAVAILABLE.value,
+                    "unavailable_reason": "missing baseline_score_mean/baseline_score_std",
                     "is_alert_metric": True,
                     "is_display_only": False,
                     "should_generate_alert": True,

@@ -17,7 +17,9 @@ from app.services.metric_calculators.model_score_performance_calculator import (
     AUC_SPEC,
     KS_SPEC,
     TOP10_LIFT_SPEC,
+    AucCalculator,
     AucBaselineDropCalculator,
+    Top10LiftCalculator,
     UnsupportedPerformanceCalculator,
 )
 from app.services.metric_calculators.model_score_summary_calculator import ModelScoreSummaryCalculator
@@ -93,8 +95,8 @@ def build_default_registry() -> MetricCalculationRegistry:
     registry.register(UnsupportedPerformanceCalculator(LIFT_DEVIATION_SPEC))
     registry.register(ModelScoreDriftCalculator())
     registry.register(AucBaselineDropCalculator())
-    registry.register(UnsupportedPerformanceCalculator(AUC_SPEC))
-    registry.register(UnsupportedPerformanceCalculator(TOP10_LIFT_SPEC))
+    registry.register(AucCalculator())
+    registry.register(Top10LiftCalculator())
     registry.register(UnsupportedPerformanceCalculator(KS_SPEC))
     for metric_code in ("mean", "std", "skew"):
         registry.register(ModelScoreSummaryCalculator(metric_code))

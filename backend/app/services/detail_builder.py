@@ -42,6 +42,14 @@ METRIC_UNIT: dict[str, str] = {
     "hit_count": "count",
 }
 
+DEFAULT_THRESHOLD_TEXT: dict[str, str] = {
+    "auc_baseline_drop": "P1 > 0.05，P0 > 0.1",
+    "auc": "P1 < 0.55，P0 < 0.52",
+    "z_score_drift": "P1 > 0.1，P0 > 0.5",
+    "top10_lift": "P1 > 0.6，P0 > 1",
+    "ks": "展示类，不生成 P0/P1",
+}
+
 CHART_KEY_BY_TYPE = {
     "feature": ("distribution", "distribution"),
     "rule": ("group_compare", "group_compare"),
@@ -108,7 +116,7 @@ def format_delta(metric_code: str, delta: float | int | None) -> str:
 def format_threshold_text(rule: Any | None, metric_code: str = "") -> str:
     """阈值说明：missing_rate 显示为百分比，其余保留 4 位小数。"""
     if rule is None:
-        return ""
+        return DEFAULT_THRESHOLD_TEXT.get(metric_code, "")
     p1 = _value(rule, "p1_threshold")
     p0 = _value(rule, "p0_threshold")
     if p1 is None and p0 is None:
