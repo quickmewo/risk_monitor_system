@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import text
 from app.database import engine, AsyncSessionLocal, Base
 from app.models import MonitorObject, AlertRuleConfig, MetricResult
+from app.services.feature_distribution_snapshot_service import ensure_feature_distribution_snapshot_schema
 
 STAT_DATE = "2025-05-07"
 EXTRA_JSON = json.dumps({"data_source": "mock", "pending_confirmation": True})
@@ -403,6 +404,7 @@ async def run_seed():
     print("Ensuring tables exist...")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await ensure_feature_distribution_snapshot_schema()
 
     async with AsyncSessionLocal() as session:
         mo_count = await seed_monitor_objects(session)

@@ -91,6 +91,8 @@ class FeatureDistributionSnapshot(Base):
             "app_id",
             "channel",
             "aggregation_level",
+            "granularity",
+            "bin_method",
             "window_type",
             "window_role",
             "stat_date",
@@ -107,6 +109,7 @@ class FeatureDistributionSnapshot(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     object_type: Mapped[str] = mapped_column(String, default="feature", nullable=False)
     object_code: Mapped[str] = mapped_column(String, nullable=False)
+    feature_name: Mapped[str | None] = mapped_column(String, nullable=True)
     country: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
     scene: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
     os: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
@@ -114,10 +117,12 @@ class FeatureDistributionSnapshot(Base):
     app_id: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
     channel: Mapped[str] = mapped_column(String, default="ALL", nullable=False)
     aggregation_level: Mapped[str] = mapped_column(String, nullable=False)
+    granularity: Mapped[str] = mapped_column(String, default="1w", nullable=False)
     window_type: Mapped[str] = mapped_column(String, nullable=False)
     window_start: Mapped[str] = mapped_column(String, nullable=False)
     window_end: Mapped[str] = mapped_column(String, nullable=False)
     window_role: Mapped[str] = mapped_column(String, nullable=False)
+    bin_method: Mapped[str] = mapped_column(String, default="equal_width_10", nullable=False)
     bin_index: Mapped[int] = mapped_column(Integer, nullable=False)
     bin_label: Mapped[str] = mapped_column(String, nullable=False)
     bin_left: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -126,6 +131,7 @@ class FeatureDistributionSnapshot(Base):
     bin_count: Mapped[int] = mapped_column(Integer, nullable=False)
     bin_pct: Mapped[float] = mapped_column(Float, nullable=False)
     stat_date: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     update_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 

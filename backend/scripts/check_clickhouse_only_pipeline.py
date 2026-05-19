@@ -43,6 +43,7 @@ from app.services.metric_calculators.data_provider import ClickHouseDataProvider
 from app.services.metric_calculators.readiness_checker import check_metric_readiness
 from app.services.metric_calculators.registry import build_default_registry
 from app.services.realtime_alert_preview import build_alert_previews, alert_preview_summary
+from app.services.feature_distribution_snapshot_service import ensure_feature_distribution_snapshot_schema
 
 
 METRICS_BY_OBJECT: dict[tuple[str, str], list[str]] = {
@@ -169,6 +170,7 @@ async def _calculate_registry_metric(
     metric_code: str,
     stat_date: str,
     granularity: str,
+    extra_params: dict[str, Any] | None = None,
 ) -> tuple[MetricResultDTO | None, dict[str, Any], str | None, str | None]:
     registry = build_default_registry()
     spec = registry.maybe_get_spec(object_type, metric_code)
@@ -177,9 +179,9 @@ async def _calculate_registry_metric(
 
     mapping = resolve_clickhouse_table(country)
     source_column = SOURCE_COLUMN_BY_OBJECT.get((object_type, object_code))
-    extra_params = {}
+    merged_extra_params = dict(extra_params or {})
     if object_type == "model_score" and object_code == "risk_score_model":
-        extra_params.update(
+        merged_extra_params.update(
             {
                 "label_column": "y_label",
                 "positive_label": 1,
@@ -189,7 +191,7 @@ async def _calculate_registry_metric(
         )
     rule_column = RULE_COLUMN_BY_OBJECT.get((object_type, object_code))
     if rule_column:
-        extra_params["rule_column"] = rule_column
+        merged_extra_params["rule_column"] = rule_column
 
     request = MetricCalculationRequest(
         country=mapping.country,
@@ -200,7 +202,7 @@ async def _calculate_registry_metric(
         granularity=granularity,
         source_column=source_column,
         baseline_type=spec.baseline_type,
-        extra_params=extra_params,
+        extra_params=merged_extra_params,
     )
     baseline_resolver = BaselineResolver()
     readiness = check_metric_readiness(
@@ -294,6 +296,102 @@ async def _metric_checks(country: str, stat_date: str, granularity: str) -> list
                 )
             )
     return checks
+
+
+async def _psi_checks(country: str, stat_date: str) -> dict[str, Any]:
+    mapping = resolve_clickhouse_table(country)
+    client = ClickHouseClient()
+
+    projection_rows = await build_clickhouse_metric_rows(
+        object_type="feature",
+        object_code="credit_score",
+        stat_date=stat_date,
+        granularity="1d",
+        country=country,
+        client=client,
+    )
+    projection_metric = next((row for row in projection_rows if row.metric_code == "psi"), None)
+    projection_extra = projection_metric.extra_json if projection_metric else {}
+
+    fallback_metric, _, _, fallback_error = await _calculate_registry_metric(
+        client=client,
+        country=country,
+        object_type="feature",
+        object_code="credit_score",
+        metric_code="psi",
+        stat_date=stat_date,
+        granularity="1w",
+        extra_params={"strict_snapshot": False},
+    )
+    strict_metric, _, _, strict_error = await _calculate_registry_metric(
+        client=client,
+        country=country,
+        object_type="feature",
+        object_code="credit_score",
+        metric_code="psi",
+        stat_date=stat_date,
+        granularity="1w",
+        extra_params={"strict_snapshot": True},
+    )
+
+    def _rolling_snapshot_payload(metric: MetricResultDTO | None, error: str | None, strict_snapshot: bool) -> dict[str, Any]:
+        extra = metric.extra_json if metric else {}
+        if metric and metric.current_value is not None:
+            return {
+                "status": "ok",
+                "granularity": metric.granularity,
+                "psi_logic": extra.get("psi_logic"),
+                "baseline_type": extra.get("baseline_type"),
+                "bin_method": extra.get("bin_method"),
+                "previous_week_snapshot_found": extra.get("previous_week_snapshot_found"),
+                "baseline_bin_edges_source": extra.get("baseline_bin_edges_source"),
+                "current_bucketized_by": extra.get("current_bucketized_by"),
+                "current_week_snapshot_saved": extra.get("current_week_snapshot_saved"),
+                "strict_snapshot": extra.get("strict_snapshot", strict_snapshot),
+                "snapshot_key": extra.get("snapshot_key"),
+                "snapshot_bin_count": extra.get("snapshot_bin_count"),
+                "warning_if_fallback_used": extra.get("warning_if_fallback_used"),
+                "write_to_metric_result": False,
+                "write_to_alert_event": False,
+                "write_to_feature_distribution_snapshot": bool(extra.get("current_week_snapshot_saved")),
+                "feature_distribution_snapshot_write_scope": "current_week_snapshot" if extra.get("current_week_snapshot_saved") else None,
+                "reason": None,
+            }
+        unavailable_reason = extra.get("unavailable_reason") if metric else None
+        return {
+            "status": extra.get("calculation_status", "unavailable") if metric else "unavailable",
+            "granularity": "1w",
+            "psi_logic": extra.get("psi_logic"),
+            "baseline_type": extra.get("baseline_type", "previous_natural_week"),
+            "bin_method": extra.get("bin_method", "equal_width_10"),
+            "previous_week_snapshot_found": extra.get("previous_week_snapshot_found"),
+            "baseline_bin_edges_source": extra.get("baseline_bin_edges_source"),
+            "current_bucketized_by": extra.get("current_bucketized_by"),
+            "current_week_snapshot_saved": extra.get("current_week_snapshot_saved", False),
+            "strict_snapshot": extra.get("strict_snapshot", strict_snapshot),
+            "snapshot_key": extra.get("snapshot_key"),
+            "snapshot_bin_count": extra.get("snapshot_bin_count"),
+            "warning_if_fallback_used": extra.get("warning_if_fallback_used"),
+            "write_to_metric_result": False,
+            "write_to_alert_event": False,
+            "write_to_feature_distribution_snapshot": bool(extra.get("current_week_snapshot_saved")),
+            "feature_distribution_snapshot_write_scope": "current_week_snapshot" if extra.get("current_week_snapshot_saved") else None,
+            "reason": unavailable_reason or error,
+        }
+
+    return {
+        "psi_1d_projection": {
+            "status": "ok" if projection_metric and projection_metric.current_value is not None else "unavailable",
+            "granularity": projection_metric.granularity if projection_metric else "1d",
+            "calculation_method": projection_extra.get("calculation_method"),
+            "baseline_code": projection_metric.baseline_code if projection_metric else None,
+            "write_to_metric_result": False,
+            "write_to_alert_event": False,
+            "write_to_feature_distribution_snapshot": False,
+        },
+        "psi_1w_rolling_snapshot": _rolling_snapshot_payload(fallback_metric, fallback_error, False),
+        "psi_1w_rolling_snapshot_strict": _rolling_snapshot_payload(strict_metric, strict_error, True),
+    }
 
 
 async def _label_profile(country: str, stat_date: str) -> dict[str, Any]:
@@ -461,9 +559,15 @@ def _provider_readiness(checks: list[MetricCheck], granularity: str) -> dict[str
     return {
         "clickhouse_data_provider_capabilities": capabilities,
         "credit_score_psi": {
+            "psi_logic": "rolling_previous_natural_week_bins",
             "formal_calculator_registered": True,
             "calculator_type": psi_spec.calculator_type,
-            "baseline_type": psi_spec.baseline_type,
+            "baseline_type": "previous_natural_week",
+            "bin_method": "equal_width_10",
+            "baseline_bin_edges_source": "previous_week_equal_width_snapshot",
+            "current_bucketized_by": "previous_week_bin_edges",
+            "current_week_new_bins_saved": False,
+            "current_week_new_bins_save_note": "CH-only realtime DTO returns current-week new bins in extra_json; FeatureDistributionSnapshot persistence needs a schema migration for bin_method/granularity.",
             "requires_distribution": psi_spec.requires_distribution,
             "supported_granularities": list(psi_spec.supported_granularities),
             "requested_granularity": granularity,
@@ -474,15 +578,18 @@ def _provider_readiness(checks: list[MetricCheck], granularity: str) -> dict[str
             "formal_registry_ready": bool(psi_check and psi_check.registry_ready),
             "formal_missing_requirements": psi_check.registry_missing_requirements if psi_check else ["metric_not_checked"],
             "status": (
-                "projection_only"
-                if psi_check and psi_check.current_value is not None and not psi_check.registry_ready
-                else "ready"
+                "formal_registry_ready"
                 if psi_check and psi_check.registry_ready
+                else "granularity_mismatch"
+                if granularity not in psi_spec.supported_granularities
+                else "unavailable"
+                if not psi_check or psi_check.current_value is None
                 else "unavailable"
             ),
             "issue": (
-                "credit_score/psi can render from the CH projection, but the formal FeaturePsiCalculator still lacks "
-                "ClickHouse distribution/baseline distribution provider support for this 1d pipeline."
+                "PSI formal calculator is 1w-only. Use granularity=1w to validate rolling previous-natural-week equal-width bins."
+                if granularity not in psi_spec.supported_granularities
+                else None
             ),
         },
     }
@@ -611,10 +718,12 @@ async def main() -> int:
 
     country = args.country.strip().upper()
     stat_date = _normalize_date(args.stat_date)
+    await ensure_feature_distribution_snapshot_schema()
     objects = list_clickhouse_objects(country=country)
     try:
         label_profile = await _label_profile(country, stat_date)
         checks = await _metric_checks(country, stat_date, args.granularity)
+        psi_checks = await _psi_checks(country, stat_date)
         dimension_coverage = await _dimension_coverage(country, stat_date)
         provider_readiness = _provider_readiness(checks, args.granularity)
         alert_generation_check = await _alert_generation_check(checks, country, stat_date, args.granularity)
@@ -630,6 +739,33 @@ async def main() -> int:
             "label_distribution": {"bad_count": 0, "good_count": 0, "bad_rate": None},
         }
         checks = []
+        psi_checks = {
+            "psi_1d_projection": {
+                "status": "unavailable",
+                "granularity": "1d",
+                "calculation_method": None,
+                "baseline_code": None,
+                "write_to_metric_result": False,
+                "write_to_alert_event": False,
+                "write_to_feature_distribution_snapshot": False,
+            },
+            "psi_1w_rolling_snapshot": {
+                "status": "unavailable",
+                "granularity": "1w",
+                "reason": "skipped because ClickHouse query failed",
+                "write_to_metric_result": False,
+                "write_to_alert_event": False,
+                "write_to_feature_distribution_snapshot": False,
+            },
+            "psi_1w_rolling_snapshot_strict": {
+                "status": "unavailable",
+                "granularity": "1w",
+                "reason": "skipped because ClickHouse query failed",
+                "write_to_metric_result": False,
+                "write_to_alert_event": False,
+                "write_to_feature_distribution_snapshot": False,
+            },
+        }
         dimension_coverage = {"leaf_dimension_count": 0, "all_parent_count": 0, "app_parent_count": 0, "unsafe_collapse_count": 0, "checks": []}
         provider_readiness = _provider_readiness(checks, args.granularity)
         alert_generation_check = {
@@ -659,6 +795,7 @@ async def main() -> int:
         "objects": objects,
         "label_readiness": label_profile,
         "metrics": [asdict(item) for item in checks],
+        "psi_checks": psi_checks,
         "provider_readiness": provider_readiness,
         "alert_generation_check": alert_generation_check,
         "dimension_coverage": dimension_coverage,

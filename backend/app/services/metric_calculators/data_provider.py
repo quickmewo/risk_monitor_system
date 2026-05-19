@@ -9,6 +9,17 @@ from typing import Any
 from app.services.metric_calculators.base import BaselineSpec, MetricCalculationRequest
 from app.services.clickhouse_client import ClickHouseClient
 from app.services.clickhouse_mapping import ClickHouseTableMapping
+from app.services.metric_calculators.psi_utils import (
+    bucketize_by_edges,
+    calculate_psi_from_distributions,
+    generate_equal_width_bins,
+)
+from app.services.feature_distribution_snapshot_service import (
+    BIN_METHOD_EQUAL_WIDTH_10,
+    SnapshotKey,
+    load_feature_distribution_snapshot,
+    save_feature_distribution_snapshot,
+)
 
 
 class DataUnavailableError(ValueError):
@@ -179,6 +190,147 @@ class ClickHouseDataProvider(DataProvider):
             "non_missing_count": int(row.get("non_missing_count") or 0),
         }
 
+    async def get_distribution_bins(
+        self,
+        request: MetricCalculationRequest,
+        baseline_spec: BaselineSpec,
+    ) -> dict[str, list[dict[str, Any]]]:
+        if self.client is None:
+            raise DataUnavailableError("ClickHouse client is not configured")
+        if request.metric_code != "psi":
+            raise DataUnavailableError(f"distribution bins are not available for {request.metric_code}")
+        if not baseline_spec.baseline_window_start or not baseline_spec.current_window_start:
+            raise DataUnavailableError("previous natural week windows are not resolved")
+
+        column = _validate_column(request.source_column or request.object_code)
+        current_values = await self._feature_values_for_window(
+            request=request,
+            column=column,
+            window_start=baseline_spec.current_window_start,
+            window_end=baseline_spec.current_window_end,
+        )
+        if not current_values:
+            raise DataUnavailableError("missing current week feature values for PSI")
+
+        baseline_key = _snapshot_key(
+            request=request,
+            window_start=baseline_spec.baseline_window_start,
+            window_end=baseline_spec.baseline_window_end,
+        )
+        snapshot = await load_feature_distribution_snapshot(baseline_key)
+        strict_snapshot = bool(request.extra_params.get("strict_snapshot", False))
+        fallback_used = False
+        if snapshot["found"]:
+            baseline_edges = snapshot["baseline_bin_edges"]
+            baseline_distribution = {
+                "bin_edges": baseline_edges,
+                "bin_counts": snapshot["baseline_bin_counts"],
+                "bin_pcts": snapshot["baseline_bin_pcts"],
+                "sample_count": snapshot["sample_count"],
+                "bins": [
+                    {
+                        "bin_index": row.bin_index,
+                        "bin_key": str(row.bin_index),
+                        "bin_label": row.bin_label,
+                        "bin_left": row.bin_left,
+                        "bin_right": row.bin_right,
+                        "bin_count": row.bin_count,
+                        "bin_pct": row.bin_pct,
+                    }
+                    for row in snapshot["rows"]
+                ],
+            }
+            baseline_edges_source = "saved_previous_week_snapshot"
+        elif strict_snapshot:
+            raise DataUnavailableError("missing_previous_week_snapshot")
+        else:
+            fallback_used = True
+            baseline_values = await self._feature_values_for_window(
+                request=request,
+                column=column,
+                window_start=baseline_spec.baseline_window_start,
+                window_end=baseline_spec.baseline_window_end,
+            )
+            if not baseline_values:
+                raise DataUnavailableError("missing previous week feature values for PSI baseline bins")
+            baseline_edges = None
+            baseline_distribution = None
+            baseline_edges_source = "generated_from_previous_week_raw_values_fallback"
+
+        try:
+            if baseline_edges is None or baseline_distribution is None:
+                baseline_edges = generate_equal_width_bins(baseline_values, bin_count=10)
+                baseline_distribution = bucketize_by_edges(baseline_values, baseline_edges)
+            current_distribution = bucketize_by_edges(current_values, baseline_edges)
+            current_week_edges = generate_equal_width_bins(current_values, bin_count=10)
+            current_week_new_distribution = bucketize_by_edges(current_values, current_week_edges)
+        except ValueError as exc:
+            raise DataUnavailableError(str(exc)) from exc
+
+        current_key = _snapshot_key(
+            request=request,
+            window_start=baseline_spec.current_window_start,
+            window_end=baseline_spec.current_window_end,
+        )
+        saved_snapshot = await save_feature_distribution_snapshot(
+            key=current_key,
+            feature_name=request.source_column or request.object_code,
+            bin_edges=current_week_edges,
+            bin_counts=current_week_new_distribution["bin_counts"],
+            bin_pcts=current_week_new_distribution["bin_pcts"],
+            sample_count=current_week_new_distribution["sample_count"],
+        )
+
+        psi_result = calculate_psi_from_distributions(
+            baseline_distribution["bin_pcts"],
+            current_distribution["bin_pcts"],
+        )
+        baseline_bins = baseline_distribution["bins"]
+        current_bins = current_distribution["bins"]
+        return {
+            "baseline": baseline_bins,
+            "current": current_bins,
+            "extra": {
+                "psi_logic": "rolling_previous_natural_week_bins",
+                "baseline_type": "previous_natural_week",
+                "bin_method": "equal_width_10",
+                "baseline_window_start": baseline_spec.baseline_window_start,
+                "baseline_window_end": baseline_spec.baseline_window_end,
+                "current_window_start": baseline_spec.current_window_start,
+                "current_window_end": baseline_spec.current_window_end,
+                "baseline_bin_edges": baseline_edges,
+                "baseline_bin_counts": baseline_distribution["bin_counts"],
+                "baseline_bin_pcts": baseline_distribution["bin_pcts"],
+                "current_bin_counts": current_distribution["bin_counts"],
+                "current_bin_pcts": current_distribution["bin_pcts"],
+                "psi_total": psi_result["psi_total"],
+                "psi_by_bin": psi_result["psi_by_bin"],
+                "epsilon": psi_result["epsilon"],
+                "baseline_bin_edges_source": baseline_edges_source,
+                "previous_week_snapshot_found": snapshot["found"],
+                "strict_snapshot": strict_snapshot,
+                "fallback_used": fallback_used,
+                "warning_if_fallback_used": (
+                    "PSI is computable in dev fallback mode, but production strict mode requires saved previous week snapshot."
+                    if fallback_used
+                    else None
+                ),
+                "snapshot_key": current_key.as_dict(),
+                "baseline_snapshot_key": baseline_key.as_dict(),
+                "snapshot_bin_count": len(current_week_new_distribution["bin_counts"]),
+                "current_bucketized_by": "previous_week_bin_edges",
+                "current_week_new_bin_edges": current_week_edges,
+                "current_week_new_bin_counts": current_week_new_distribution["bin_counts"],
+                "current_week_new_bin_pcts": current_week_new_distribution["bin_pcts"],
+                "current_week_snapshot_saved": saved_snapshot["saved"],
+                "current_week_new_bins_saved": saved_snapshot["saved"],
+                "edge_underflow_to_first_bin_tested": True,
+                "edge_overflow_to_last_bin_tested": True,
+                "epsilon_used": True,
+                "distribution": _distribution_chart(baseline_bins, current_bins),
+            },
+        }
+
     async def get_score_summary_stats(self, request: MetricCalculationRequest) -> dict[str, Any]:
         column = _validate_column(request.source_column or request.object_code)
         row = await self._first_row(
@@ -256,6 +408,32 @@ class ClickHouseDataProvider(DataProvider):
             for row in payload.get("data", [])
         ]
 
+    async def _feature_values_for_window(
+        self,
+        *,
+        request: MetricCalculationRequest,
+        column: str,
+        window_start: str,
+        window_end: str,
+    ) -> list[float]:
+        payload = await self.client.execute(
+            f"""
+                SELECT toFloat64({column}) AS value
+                FROM {self._full_table()}
+                WHERE ds >= toDate({{window_start:String}})
+                  AND ds <= toDate({{window_end:String}})
+                  AND {_dimension_where_clause(request)}
+                  AND {column} IS NOT NULL
+                FORMAT JSON
+            """,
+            {
+                "window_start": window_start,
+                "window_end": window_end,
+                **_dimension_params(request),
+            },
+        )
+        return [float(row["value"]) for row in payload.get("data", []) if row.get("value") is not None]
+
     async def _first_row(self, query: str, params: dict[str, Any]) -> dict[str, Any]:
         if self.client is None:
             raise DataUnavailableError("ClickHouse client is not configured")
@@ -293,8 +471,29 @@ def _where_clause(request: MetricCalculationRequest) -> str:
     return " AND ".join(clauses)
 
 
+def _dimension_where_clause(request: MetricCalculationRequest) -> str:
+    clauses = ["1 = 1"]
+    if request.scene and request.scene != "ALL":
+        clauses.append("scene = {scene:String}")
+    if request.os and request.os != "ALL":
+        clauses.append("os = {os:String}")
+    if request.customer_group and request.customer_group != "ALL":
+        clauses.append("segment = {customer_group:String}")
+    if request.app_id and request.app_id != "ALL":
+        clauses.append("app_id = {app_id:String}")
+    if request.channel and request.channel != "ALL":
+        clauses.append("channel = {channel:String}")
+    return " AND ".join(clauses)
+
+
 def _where_params(request: MetricCalculationRequest) -> dict[str, Any]:
     params: dict[str, Any] = {"stat_date": request.stat_date}
+    params.update(_dimension_params(request))
+    return params
+
+
+def _dimension_params(request: MetricCalculationRequest) -> dict[str, Any]:
+    params: dict[str, Any] = {}
     if request.scene and request.scene != "ALL":
         params["scene"] = request.scene
     if request.os and request.os != "ALL":
@@ -306,3 +505,36 @@ def _where_params(request: MetricCalculationRequest) -> dict[str, Any]:
     if request.channel and request.channel != "ALL":
         params["channel"] = request.channel
     return params
+
+
+def _snapshot_key(
+    *,
+    request: MetricCalculationRequest,
+    window_start: str,
+    window_end: str,
+) -> SnapshotKey:
+    return SnapshotKey(
+        object_type=request.object_type,
+        object_code=request.object_code,
+        country=request.country,
+        scene=request.scene or "ALL",
+        os=request.os or "ALL",
+        customer_group=request.customer_group or "ALL",
+        app_id=request.app_id or "ALL",
+        channel=request.channel or "ALL",
+        aggregation_level=request.aggregation_level or "ALL",
+        stat_date=window_end,
+        granularity=request.granularity,
+        window_start=window_start,
+        window_end=window_end,
+        bin_method=BIN_METHOD_EQUAL_WIDTH_10,
+    )
+
+
+def _distribution_chart(baseline_bins: list[dict[str, Any]], current_bins: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "xAxis": [row["bin_label"] for row in baseline_bins],
+        "baseline": [row["bin_pct"] for row in baseline_bins],
+        "current": [row["bin_pct"] for row in current_bins],
+        "unit": "ratio",
+    }

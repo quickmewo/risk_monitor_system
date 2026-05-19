@@ -11,6 +11,11 @@ from app.services.metric_calculators.base import (
     build_metric_result_dto,
 )
 from app.services.metric_calculators.data_provider import DataUnavailableError
+from app.services.metric_calculators.psi_utils import (
+    bucketize_by_edges,
+    calculate_psi_from_distributions,
+    generate_equal_width_bins,
+)
 
 
 PSI_SPEC = MetricCalculationSpec(
@@ -91,18 +96,23 @@ class FeaturePsiCalculator(MetricCalculator):
             )
 
         result = calculate_psi_from_bins(current_bins, baseline_bins)
+        extra = distributions.get("extra", {})
         return build_metric_result_dto(
             request,
             current_value=result["psi_total"],
             sample_count=_sample_count(current_bins),
             baseline_code=baseline_spec.baseline_code,
             extra_json={
+                "baseline_type": "previous_natural_week",
+                "bin_method": "equal_width_10",
+                "granularity": request.granularity,
                 "calculation_status": CalculationStatus.OK.value,
                 "calculation_mode": "metric_calculator_framework",
                 "current_distribution_bins": current_bins,
                 "baseline_distribution_bins": baseline_bins,
                 "psi_components": result["psi_components"],
                 "epsilon": result["epsilon"],
+                **extra,
                 "current_window": {
                     "start": baseline_spec.current_window_start,
                     "end": baseline_spec.current_window_end,

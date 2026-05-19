@@ -124,7 +124,7 @@ async def build_clickhouse_metric_rows(
     aggregation_level: str = "ALL",
     client: ClickHouseClient | None = None,
 ) -> list[MetricResultDTO]:
-    if granularity != "1d":
+    if granularity not in {"1d", "1w"}:
         return []
     mapping = resolve_clickhouse_table(country)
     client = client or ClickHouseClient()
@@ -135,6 +135,7 @@ async def build_clickhouse_metric_rows(
                 client=client,
                 mapping=mapping,
                 stat_date=stat_date,
+                granularity=granularity,
                 scene=scene,
                 os=os,
                 customer_group=customer_group,
@@ -507,6 +508,7 @@ async def _feature_credit_score_rows(
     client: ClickHouseClient,
     mapping: ClickHouseTableMapping,
     stat_date: str,
+    granularity: str,
     scene: str,
     os: str,
     customer_group: str,
@@ -514,6 +516,26 @@ async def _feature_credit_score_rows(
     channel: str,
     aggregation_level: str,
 ) -> list[MetricResultDTO]:
+    if granularity == "1w":
+        return [
+            await _framework_metric(
+                client=client,
+                mapping=mapping,
+                object_type="feature",
+                object_code="credit_score",
+                metric_code="psi",
+                stat_date=stat_date,
+                granularity=granularity,
+                scene=scene,
+                os=os,
+                customer_group=customer_group,
+                app_id=app_id,
+                channel=channel,
+                aggregation_level=aggregation_level,
+                source_column="credit_score",
+            )
+        ]
+
     missing_rate_row = await _framework_metric(
         client=client,
         mapping=mapping,
@@ -521,6 +543,7 @@ async def _feature_credit_score_rows(
         object_code="credit_score",
         metric_code="missing_rate",
         stat_date=stat_date,
+        granularity=granularity,
         scene=scene,
         os=os,
         customer_group=customer_group,
@@ -778,6 +801,7 @@ async def _framework_metric(
     object_code: str,
     metric_code: str,
     stat_date: str,
+    granularity: str = "1d",
     scene: str,
     os: str,
     customer_group: str,
@@ -795,7 +819,7 @@ async def _framework_metric(
         object_code=object_code,
         metric_code=metric_code,
         stat_date=stat_date,
-        granularity="1d",
+        granularity=granularity,
         source_column=source_column,
         scene=scene,
         os=os,

@@ -9,12 +9,14 @@ from app.routers.misc import router as misc_router
 from app.routers.clickhouse_probe import router as clickhouse_probe_router
 from app.routers.clickhouse_alerts import router as clickhouse_alerts_router
 from app.database import engine, Base
+from app.services.feature_distribution_snapshot_service import ensure_feature_distribution_snapshot_schema
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await ensure_feature_distribution_snapshot_schema()
     yield
 
 
