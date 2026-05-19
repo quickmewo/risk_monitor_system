@@ -15,6 +15,10 @@ from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolv
 
 router = APIRouter(tags=["misc"])
 
+LEGACY_SOURCE_DEPRECATED_MESSAGE = (
+    "legacy source is deprecated; use source=seed only for explicit legacy/debug access."
+)
+
 
 def _normalize_country(country: Optional[str]) -> Optional[str]:
     """
@@ -43,9 +47,9 @@ async def dimension_options(
         c = _normalize_country(country)
         source = (source or "clickhouse").strip().lower()
         if source == "legacy":
-            source = "seed"
+            return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
         if source not in {"clickhouse", "seed"}:
-            return err("source must be one of: clickhouse, seed, legacy", code=400)
+            return err("source must be one of: clickhouse, seed", code=400)
 
         if source == "clickhouse":
             c = c or "ID"
@@ -89,6 +93,8 @@ async def dimension_options(
                 "source": "clickhouse",
             })
 
+        # LEGACY: source=seed remains available only for explicit debug/demo
+        # access until legacy routes are separated from the main runtime.
         # country list: always returns all real countries (never filtered by country param)
         country_vals = await db.execute(
             select(distinct(MetricResult.country))
@@ -148,6 +154,8 @@ async def evaluate_run(
     granularity: str = "1d",
     country: Optional[str] = None,
 ):
+    # LEGACY: this endpoint reads MetricResult via evaluator.run_batch and is
+    # kept only for explicit demo/debug workflows, not for the CH-only runtime.
     try:
         c = _normalize_country(country)
         from evaluator.run_batch import run_batch
@@ -176,6 +184,8 @@ async def evaluate_run(
             "visible_count": visible_count,
             "suppressed_count": summary["alerts_suppressed"],
             "eval_counts": summary["eval_counts"],
+            "warning": "legacy evaluator uses persisted metric_result rows and is not part of the CH-only runtime.",
+            "runtime_source": "legacy_metric_result",
         })
     except Exception as e:
         return err(str(e))

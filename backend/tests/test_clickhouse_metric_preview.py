@@ -11,7 +11,7 @@ from app.main import app
 from app.routers import clickhouse_probe
 from app.schemas.metric_result_dto import MetricResultDTO
 from app.services.clickhouse_client import ClickHouseQueryError
-from app.services.clickhouse_mapping import resolve_clickhouse_table
+from app.services.clickhouse_mapping import get_model_score_config, resolve_clickhouse_table
 from app.services.clickhouse_metric_calculator import (
     preview_metric_results,
     preview_credit_score_missing_rate,
@@ -214,9 +214,10 @@ async def test_risk_score_model_metric_dto(metric_code, expected):
 
     assert len(items) == 3
     assert client.calls[0]["params"] == {"stat_date": "2026-05-07"}
-    assert "avg(risk_score_model) AS mean" in client.calls[0]["query"]
-    assert "stddevSamp(risk_score_model) AS std" in client.calls[0]["query"]
-    assert "skewSamp(risk_score_model) AS skew" in client.calls[0]["query"]
+    score_column = get_model_score_config("ID", "risk_score_model")["score_column"]
+    assert f"avg({score_column}) AS mean" in client.calls[0]["query"]
+    assert f"stddevSamp({score_column}) AS std" in client.calls[0]["query"]
+    assert f"skewSamp({score_column}) AS skew" in client.calls[0]["query"]
     assert "{stat_date:String}" in client.calls[0]["query"]
 
     first = items[0]
@@ -225,7 +226,7 @@ async def test_risk_score_model_metric_dto(metric_code, expected):
     assert first.metric_code == metric_code
     assert first.current_value == expected
     assert first.sample_count == 97
-    assert first.extra_json["source_column"] == "risk_score_model"
+    assert first.extra_json["source_column"] == get_model_score_config("ID", "risk_score_model")["score_column"]
     assert first.extra_json["metric_family"] == "score_distribution_summary"
     assert first.extra_json["total_count"] == 100
     assert first.extra_json["non_null_count"] == 97

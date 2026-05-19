@@ -10,6 +10,7 @@ export async function getDimensionOptions() {
   return envelope.data
 }
 
+/** @deprecated LEGACY debug/demo endpoint. Product runtime should not call /evaluate/run. */
 export async function triggerEvaluateRun(statDate: string, granularity = '1d') {
   const envelope = await client.post<unknown, ApiEnvelope<import('./types').EvaluateRunResponse>>(
     '/evaluate/run',

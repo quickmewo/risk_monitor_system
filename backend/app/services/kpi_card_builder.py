@@ -338,12 +338,32 @@ def _metric_extra_from_reason(reason_struct: dict) -> dict:
     return metric_extra if isinstance(metric_extra, dict) else {}
 
 
+def _row_extra(row: Any) -> dict:
+    raw = _value(row, "extra_json")
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def _data_source(source: Any, is_event_source: bool, reason_struct: dict) -> str:
     if is_event_source and reason_struct.get("source") == "clickhouse":
         return "alert_event / clickhouse_generated"
     if is_event_source:
         return "alert_event"
-    return "metric_result"
+
+    row_extra = _row_extra(source)
+    row_source = row_extra.get("source")
+    if row_source == "clickhouse":
+        return "clickhouse_realtime"
+    if row_source:
+        return str(row_source)
+    return "legacy_metric_result"
 
 
 def _compare_desc(status: str | None) -> str:

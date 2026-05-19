@@ -52,6 +52,9 @@ class AlertRuleConfig(Base):
     remark: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
+# LEGACY: persisted metric_result rows are kept only for old seed/demo tests
+# and compatibility endpoints. CH-only runtime must use ClickHouse realtime
+# calculators instead of reading MetricResult by default.
 class MetricResult(Base):
     __tablename__ = "metric_result"
 

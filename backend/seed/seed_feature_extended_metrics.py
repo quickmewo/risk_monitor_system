@@ -1,4 +1,4 @@
-"""Generate feature metric_result rows for additional real alert metrics.
+"""LEGACY: generate feature metric_result rows for additional real alert metrics.
 
 Metrics:
   - psi_std_4w: granularity=1w
@@ -8,6 +8,8 @@ Metrics:
 
 Scope coverage matches feature PSI/missing_rate/VIF:
   2 objects x 6 concrete scopes x 13 aggregations x 4 metrics = 624 rows.
+
+CH-only runtime must not depend on this output.
 
 Usage:
   cd backend && python3 seed/seed_feature_extended_metrics.py

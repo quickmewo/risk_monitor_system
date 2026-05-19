@@ -7,6 +7,7 @@ from app.services.metric_calculators.base import (
     MetricCalculator,
     build_metric_result_dto,
 )
+from app.services.clickhouse_mapping import get_rule_column
 from app.services.metric_calculators.data_provider import DataUnavailableError
 
 
@@ -109,11 +110,12 @@ class UnsupportedRuleMetricCalculator(MetricCalculator):
 
 def _resolve_rule_column(request, metric_code: str) -> str:
     if metric_code == "approval_rate":
-        return request.extra_params.get("rule_column") or "rule__approve"
+        return request.extra_params.get("rule_column") or get_rule_column(request.country, "approve")
     rule_column = request.extra_params.get("rule_column")
     if rule_column:
         return rule_column
-    return request.object_code if request.object_code.startswith("rule__") else f"rule__{request.object_code}"
+    logical_rule = request.object_code.removeprefix("rule__")
+    return get_rule_column(request.country, logical_rule)
 
 
 def _unavailable_dto(request, baseline_spec, rule_column: str, reason: str, hit_count, total_count):

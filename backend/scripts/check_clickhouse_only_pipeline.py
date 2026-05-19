@@ -31,7 +31,14 @@ from app.schemas.metric_result_dto import MetricResultDTO
 from app.models import AlertRuleConfig
 from app.database import AsyncSessionLocal
 from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
-from app.services.clickhouse_mapping import resolve_clickhouse_table
+from app.services.clickhouse_mapping import (
+    get_date_column,
+    get_dimension_column,
+    get_feature_column,
+    get_model_score_config,
+    get_rule_column,
+    resolve_clickhouse_table,
+)
 from app.services.clickhouse_realtime_metrics import (
     build_clickhouse_metric_rows,
     list_clickhouse_objects,
@@ -71,15 +78,18 @@ METRICS_BY_OBJECT: dict[tuple[str, str], list[str]] = {
     ("rule", "high_risk_reject"): ["hit_rate"],
 }
 
-SOURCE_COLUMN_BY_OBJECT = {
-    ("feature", "credit_score"): "credit_score",
-    ("model_score", "risk_score_model"): "risk_score_model",
-}
+def _source_column_by_object(country: str) -> dict[tuple[str, str], str]:
+    return {
+        ("feature", "credit_score"): get_feature_column(country, "credit_score"),
+        ("model_score", "risk_score_model"): get_model_score_config(country, "risk_score_model")["score_column"],
+    }
 
-RULE_COLUMN_BY_OBJECT = {
-    ("rule", "approve"): "rule__approve",
-    ("rule", "high_risk_reject"): "rule__high_risk_reject",
-}
+
+def _rule_column_by_object(country: str) -> dict[tuple[str, str], str]:
+    return {
+        ("rule", "approve"): get_rule_column(country, "approve"),
+        ("rule", "high_risk_reject"): get_rule_column(country, "high_risk_reject"),
+    }
 
 KNOWN_UNAVAILABLE_REASONS = {
     ("feature", "credit_score", "psi_std_4w"): "CH mock 数据不足 4 个完整自然周",
@@ -178,18 +188,11 @@ async def _calculate_registry_metric(
         return None, {"ready": False, "missing_requirements": ["unregistered_metric"]}, None, None
 
     mapping = resolve_clickhouse_table(country)
-    source_column = SOURCE_COLUMN_BY_OBJECT.get((object_type, object_code))
+    source_column = _source_column_by_object(country).get((object_type, object_code))
     merged_extra_params = dict(extra_params or {})
     if object_type == "model_score" and object_code == "risk_score_model":
-        merged_extra_params.update(
-            {
-                "label_column": "y_label",
-                "positive_label": 1,
-                "positive_label_meaning": "bad_sample",
-                "score_direction": "higher_risk",
-            }
-        )
-    rule_column = RULE_COLUMN_BY_OBJECT.get((object_type, object_code))
+        merged_extra_params.update(get_model_score_config(country, object_code))
+    rule_column = _rule_column_by_object(country).get((object_type, object_code))
     if rule_column:
         merged_extra_params["rule_column"] = rule_column
 
@@ -397,7 +400,7 @@ async def _psi_checks(country: str, stat_date: str) -> dict[str, Any]:
 async def _label_profile(country: str, stat_date: str) -> dict[str, Any]:
     mapping = resolve_clickhouse_table(country)
     client = ClickHouseClient()
-    label_column = "y_label"
+    label_column = get_model_score_config(country, "risk_score_model")["label_column"]
     columns_payload = await client.execute(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON")
     label_exists = any(row.get("name") == label_column for row in columns_payload.get("data", []))
     profile = {
@@ -422,8 +425,8 @@ async def _label_profile(country: str, stat_date: str) -> dict[str, Any]:
                 countIf({label_column} = 0) AS good_count,
                 countIf({label_column} = 1) / nullIf(countIf({label_column} IN (0, 1)), 0) AS bad_rate
             FROM {mapping.full_table}
-            WHERE ds = toDate({{stat_date:String}})
-              AND risk_score_model IS NOT NULL
+            WHERE {get_date_column(country)} = toDate({{stat_date:String}})
+              AND {get_model_score_config(country, 'risk_score_model')['score_column']} IS NOT NULL
               AND {label_column} IS NOT NULL
               AND {label_column} IN (0, 1)
             FORMAT JSON
@@ -445,15 +448,15 @@ async def _dimension_coverage(country: str, stat_date: str) -> dict[str, Any]:
     payload = await client.execute(
         f"""
             SELECT
-                scene,
-                os,
-                segment AS customer_group,
-                app_id,
-                channel,
+                {get_dimension_column(country, 'scene')} AS scene,
+                {get_dimension_column(country, 'os')} AS os,
+                {get_dimension_column(country, 'customer_group')} AS customer_group,
+                {get_dimension_column(country, 'app_id')} AS app_id,
+                {get_dimension_column(country, 'channel')} AS channel,
                 count() AS sample_count
             FROM {mapping.full_table}
-            WHERE ds = toDate({{stat_date:String}})
-            GROUP BY scene, os, segment, app_id, channel
+            WHERE {get_date_column(country)} = toDate({{stat_date:String}})
+            GROUP BY {get_dimension_column(country, 'scene')}, {get_dimension_column(country, 'os')}, {get_dimension_column(country, 'customer_group')}, {get_dimension_column(country, 'app_id')}, {get_dimension_column(country, 'channel')}
             ORDER BY scene, os, customer_group, app_id, channel
             FORMAT JSON
         """,
@@ -730,12 +733,13 @@ async def main() -> int:
         aggregation_consistency = _aggregation_consistency(dimension_coverage, alert_generation_check)
         connection_error = None
     except ClickHouseQueryError as exc:
+        model_score_config = get_model_score_config(country, "risk_score_model")
         label_profile = {
-            "label_column": "y_label",
+            "label_column": model_score_config["label_column"],
             "label_exists": False,
-            "positive_label": 1,
-            "positive_label_meaning": "bad_sample",
-            "score_direction": "higher_risk",
+            "positive_label": model_score_config["positive_label"],
+            "positive_label_meaning": model_score_config["positive_label_meaning"],
+            "score_direction": model_score_config["score_direction"],
             "label_distribution": {"bad_count": 0, "good_count": 0, "bad_rate": None},
         }
         checks = []

@@ -15,7 +15,16 @@ from app.services.clickhouse_alert_event_generator import (
     insert_alert_events_from_plan,
     make_event_batch_id,
 )
-from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
+from app.services.clickhouse_mapping import (
+    UnsupportedClickHouseCountry,
+    UnsupportedClickHouseLogicalField,
+    get_date_column,
+    get_dimension_column,
+    get_feature_column,
+    get_model_score_config,
+    get_rule_column,
+    resolve_clickhouse_table,
+)
 from app.services.clickhouse_metric_calculator import (
     FEATURE_METRIC_CODE,
     FEATURE_OBJECT_CODE,
@@ -251,9 +260,11 @@ def _validate_framework_stat_date(stat_date: str) -> str:
         raise UnsupportedMetricPreviewParameter("stat_date must be YYYY-MM-DD") from exc
 
 
-def _framework_source_column(object_type: str, object_code: str) -> str | None:
-    if object_type in {"feature", "model_score"}:
-        return object_code
+def _framework_source_column(country: str, object_type: str, object_code: str) -> str | None:
+    if object_type == "feature":
+        return get_feature_column(country, object_code)
+    if object_type == "model_score":
+        return get_model_score_config(country, object_code)["score_column"]
     return None
 
 
@@ -288,13 +299,13 @@ async def table_summary(country: str = Query("ID")):
     sql = f"""
         SELECT
             count() AS total_rows,
-            min(ds) AS min_ds,
-            max(ds) AS max_ds,
-            uniqExact(scene) AS scene_count,
-            uniqExact(segment) AS segment_count,
-            uniqExact(os) AS os_count,
-            uniqExact(app_id) AS app_count,
-            uniqExact(channel) AS channel_count,
+            min({get_date_column(mapping.country)}) AS min_ds,
+            max({get_date_column(mapping.country)}) AS max_ds,
+            uniqExact({get_dimension_column(mapping.country, 'scene')}) AS scene_count,
+            uniqExact({get_dimension_column(mapping.country, 'customer_group')}) AS segment_count,
+            uniqExact({get_dimension_column(mapping.country, 'os')}) AS os_count,
+            uniqExact({get_dimension_column(mapping.country, 'app_id')}) AS app_count,
+            uniqExact({get_dimension_column(mapping.country, 'channel')}) AS channel_count,
             uniqExact(exp__risk_model_ab) AS exp_group_count
         FROM {mapping.full_table}
     """
@@ -315,11 +326,11 @@ async def dimensions(country: str = Query("ID")):
     client = get_clickhouse_client()
     sql = f"""
         SELECT
-            arraySort(groupArrayDistinct(scene)) AS scenes,
-            arraySort(groupArrayDistinct(segment)) AS segments,
-            arraySort(groupArrayDistinct(os)) AS os_list,
-            arraySort(groupArrayDistinct(app_id)) AS app_ids,
-            arraySort(groupArrayDistinct(channel)) AS channels,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'scene')})) AS scenes,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'customer_group')})) AS segments,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'os')})) AS os_list,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'app_id')})) AS app_ids,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'channel')})) AS channels,
             arraySort(groupArrayDistinct(exp__risk_model_ab)) AS exp_groups
         FROM {mapping.full_table}
     """
@@ -342,55 +353,55 @@ async def metric_preview(country: str = Query("ID")):
     queries = {
         "credit_score_missing_rate_by_day": f"""
             SELECT
-                ds,
+                {get_date_column(mapping.country)} AS ds,
                 count() AS total,
-                countIf(isNull(credit_score)) AS missing_count,
+                countIf(isNull({get_feature_column(mapping.country, 'credit_score')})) AS missing_count,
                 missing_count / total AS missing_rate
             FROM {table}
-            GROUP BY ds
-            ORDER BY ds
+            GROUP BY {get_date_column(mapping.country)}
+            ORDER BY {get_date_column(mapping.country)}
         """,
         "approval_rate_by_day": f"""
             SELECT
-                ds,
+                {get_date_column(mapping.country)} AS ds,
                 count() AS total,
-                countIf(rule__approve = 1) AS approved,
+                countIf({get_rule_column(mapping.country, 'approve')} = 1) AS approved,
                 approved / total AS approval_rate
             FROM {table}
-            WHERE scene = 'approval'
-            GROUP BY ds
-            ORDER BY ds
+            WHERE {get_dimension_column(mapping.country, 'scene')} = 'approval'
+            GROUP BY {get_date_column(mapping.country)}
+            ORDER BY {get_date_column(mapping.country)}
         """,
         "high_risk_hit_rate_by_day": f"""
             SELECT
-                ds,
+                {get_date_column(mapping.country)} AS ds,
                 count() AS total,
-                countIf(rule__high_risk_reject = 1) AS hit_count,
+                countIf({get_rule_column(mapping.country, 'high_risk_reject')} = 1) AS hit_count,
                 hit_count / total AS hit_rate
             FROM {table}
-            WHERE scene = 'approval'
-            GROUP BY ds
-            ORDER BY ds
+            WHERE {get_dimension_column(mapping.country, 'scene')} = 'approval'
+            GROUP BY {get_date_column(mapping.country)}
+            ORDER BY {get_date_column(mapping.country)}
         """,
         "risk_score_summary_by_day": f"""
             SELECT
-                ds,
-                countIf(risk_score_model IS NOT NULL) AS sample_count,
-                avg(risk_score_model) AS mean,
-                stddevSamp(risk_score_model) AS std,
-                skewSamp(risk_score_model) AS skew
+                {get_date_column(mapping.country)} AS ds,
+                countIf({get_model_score_config(mapping.country, 'risk_score_model')['score_column']} IS NOT NULL) AS sample_count,
+                avg({get_model_score_config(mapping.country, 'risk_score_model')['score_column']}) AS mean,
+                stddevSamp({get_model_score_config(mapping.country, 'risk_score_model')['score_column']}) AS std,
+                skewSamp({get_model_score_config(mapping.country, 'risk_score_model')['score_column']}) AS skew
             FROM {table}
-            GROUP BY ds
-            ORDER BY ds
+            GROUP BY {get_date_column(mapping.country)}
+            ORDER BY {get_date_column(mapping.country)}
         """,
         "ab_group_summary": f"""
             SELECT
                 exp__risk_model_ab AS group_name,
                 count() AS total,
-                countIf(rule__approve = 1) / total AS approval_rate,
-                countIf(rule__high_risk_reject = 1) / total AS high_risk_hit_rate,
-                avg(risk_score_model) AS avg_risk_score,
-                countIf(isNull(credit_score)) / total AS credit_score_missing_rate
+                countIf({get_rule_column(mapping.country, 'approve')} = 1) / total AS approval_rate,
+                countIf({get_rule_column(mapping.country, 'high_risk_reject')} = 1) / total AS high_risk_hit_rate,
+                avg({get_model_score_config(mapping.country, 'risk_score_model')['score_column']}) AS avg_risk_score,
+                countIf(isNull({get_feature_column(mapping.country, 'credit_score')})) / total AS credit_score_missing_rate
             FROM {table}
             GROUP BY group_name
             ORDER BY group_name
@@ -441,7 +452,7 @@ async def metric_results_preview(
         )
     except ClickHouseQueryError as exc:
         return _error("clickhouse query failed", {"connected": False, "error": str(exc)})
-    object_type = items[0].object_type if items else ("model_score" if object_code == "risk_score_model" else "feature")
+    object_type = items[0].object_type if items else ("model_score" if object_code in {"risk_score_model", get_model_score_config(mapping.country, 'risk_score_model')['score_column']} else "feature")
 
     return ok({
         "mode": "realtime_preview",
@@ -491,12 +502,19 @@ async def framework_metric_preview(
             )
     except UnsupportedClickHouseCountry as exc:
         return _error("unsupported clickhouse country", {"country": country, "error": str(exc)})
+    except UnsupportedClickHouseLogicalField as exc:
+        return _error("unsafe clickhouse identifier", {"error": str(exc)})
     except (UnsupportedMetricPreviewParameter, MetricCalculationError) as exc:
         return _error("unsupported framework metric preview parameter", {"error": str(exc)})
 
     extra_params = {}
     if rule_column:
         extra_params["rule_column"] = rule_column
+    try:
+        source_column = _framework_source_column(mapping.country, object_type, object_code)
+    except UnsupportedClickHouseLogicalField as exc:
+        return _error("unsafe clickhouse identifier", {"error": str(exc)})
+
     request = MetricCalculationRequest(
         country=mapping.country,
         object_type=object_type,
@@ -504,7 +522,7 @@ async def framework_metric_preview(
         metric_code=metric_code,
         stat_date=normalized_stat_date,
         granularity=granularity,
-        source_column=_framework_source_column(object_type, object_code),
+        source_column=source_column,
         scene=scene,
         os=os,
         customer_group=customer_group,

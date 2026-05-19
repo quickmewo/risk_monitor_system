@@ -1,4 +1,4 @@
-"""Generate demo feature VIF metric_result rows (展示型指标，无告警规则).
+"""LEGACY: generate demo feature VIF metric_result rows (展示型指标，无告警规则).
 
 VIF 只作为展示型指标，本轮不新增 active 告警规则，不生成 alert_event。
 维度组合与现有 feature psi/missing_rate 完全对齐：
@@ -6,6 +6,8 @@ VIF 只作为展示型指标，本轮不新增 active 告警规则，不生成 a
   - scope: 6 组具体 scene/os/customer_group
   - aggregation: ALL + app_id + app_id+channel (共 13 组)
   - 合计: 2 objects × 6 scopes × 13 aggregations = 156 条
+
+CH-only runtime must not depend on this output.
 
 Usage:
   cd backend && python3 seed/seed_feature_vif_metrics.py

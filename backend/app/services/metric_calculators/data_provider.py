@@ -8,7 +8,13 @@ from typing import Any
 
 from app.services.metric_calculators.base import BaselineSpec, MetricCalculationRequest
 from app.services.clickhouse_client import ClickHouseClient
-from app.services.clickhouse_mapping import ClickHouseTableMapping
+from app.services.clickhouse_mapping import (
+    ClickHouseTableMapping,
+    get_date_column,
+    get_dimension_column,
+    get_model_score_config,
+    get_rule_column,
+)
 from app.services.metric_calculators.psi_utils import (
     bucketize_by_edges,
     calculate_psi_from_distributions,
@@ -360,10 +366,8 @@ class ClickHouseDataProvider(DataProvider):
     async def get_rule_rate_stats(self, request: MetricCalculationRequest) -> dict[str, Any]:
         rule_column = request.extra_params.get("rule_column")
         if not rule_column:
-            if request.metric_code == "approval_rate":
-                rule_column = "rule__approve"
-            else:
-                rule_column = request.object_code if request.object_code.startswith("rule__") else f"rule__{request.object_code}"
+            logical_rule = request.object_code.removeprefix("rule__")
+            rule_column = get_rule_column(request.country, logical_rule)
         column = _validate_column(rule_column)
         row = await self._first_row(
             f"""
@@ -388,7 +392,10 @@ class ClickHouseDataProvider(DataProvider):
         if self.client is None:
             raise DataUnavailableError("ClickHouse client is not configured")
         score_column = _validate_column(request.source_column or request.object_code)
-        label_column = _validate_column(request.extra_params.get("label_column"))
+        label_column = _validate_column(
+            request.extra_params.get("label_column")
+            or get_model_score_config(request.country, request.object_code).get("label_column")
+        )
         payload = await self.client.execute(
             f"""
                 SELECT
@@ -420,8 +427,8 @@ class ClickHouseDataProvider(DataProvider):
             f"""
                 SELECT toFloat64({column}) AS value
                 FROM {self._full_table()}
-                WHERE ds >= toDate({{window_start:String}})
-                  AND ds <= toDate({{window_end:String}})
+                WHERE {_date_column(request.country)} >= toDate({{window_start:String}})
+                  AND {_date_column(request.country)} <= toDate({{window_end:String}})
                   AND {_dimension_where_clause(request)}
                   AND {column} IS NOT NULL
                 FORMAT JSON
@@ -457,32 +464,32 @@ def _validate_column(column: str | None) -> str:
 
 
 def _where_clause(request: MetricCalculationRequest) -> str:
-    clauses = ["ds = toDate({stat_date:String})"]
+    clauses = [f"{_date_column(request.country)} = toDate({{stat_date:String}})"]
     if request.scene and request.scene != "ALL":
-        clauses.append("scene = {scene:String}")
+        clauses.append(f"{_dimension_column(request.country, 'scene')} = {{scene:String}}")
     if request.os and request.os != "ALL":
-        clauses.append("os = {os:String}")
+        clauses.append(f"{_dimension_column(request.country, 'os')} = {{os:String}}")
     if request.customer_group and request.customer_group != "ALL":
-        clauses.append("segment = {customer_group:String}")
+        clauses.append(f"{_dimension_column(request.country, 'customer_group')} = {{customer_group:String}}")
     if request.app_id and request.app_id != "ALL":
-        clauses.append("app_id = {app_id:String}")
+        clauses.append(f"{_dimension_column(request.country, 'app_id')} = {{app_id:String}}")
     if request.channel and request.channel != "ALL":
-        clauses.append("channel = {channel:String}")
+        clauses.append(f"{_dimension_column(request.country, 'channel')} = {{channel:String}}")
     return " AND ".join(clauses)
 
 
 def _dimension_where_clause(request: MetricCalculationRequest) -> str:
     clauses = ["1 = 1"]
     if request.scene and request.scene != "ALL":
-        clauses.append("scene = {scene:String}")
+        clauses.append(f"{_dimension_column(request.country, 'scene')} = {{scene:String}}")
     if request.os and request.os != "ALL":
-        clauses.append("os = {os:String}")
+        clauses.append(f"{_dimension_column(request.country, 'os')} = {{os:String}}")
     if request.customer_group and request.customer_group != "ALL":
-        clauses.append("segment = {customer_group:String}")
+        clauses.append(f"{_dimension_column(request.country, 'customer_group')} = {{customer_group:String}}")
     if request.app_id and request.app_id != "ALL":
-        clauses.append("app_id = {app_id:String}")
+        clauses.append(f"{_dimension_column(request.country, 'app_id')} = {{app_id:String}}")
     if request.channel and request.channel != "ALL":
-        clauses.append("channel = {channel:String}")
+        clauses.append(f"{_dimension_column(request.country, 'channel')} = {{channel:String}}")
     return " AND ".join(clauses)
 
 
@@ -490,6 +497,14 @@ def _where_params(request: MetricCalculationRequest) -> dict[str, Any]:
     params: dict[str, Any] = {"stat_date": request.stat_date}
     params.update(_dimension_params(request))
     return params
+
+
+def _date_column(country: str | None) -> str:
+    return _validate_column(get_date_column(country))
+
+
+def _dimension_column(country: str | None, logical_name: str) -> str:
+    return _validate_column(get_dimension_column(country, logical_name))
 
 
 def _dimension_params(request: MetricCalculationRequest) -> dict[str, Any]:

@@ -1,7 +1,8 @@
-"""Generate demo feature missing_rate metric_result rows.
+"""LEGACY: generate demo feature missing_rate metric_result rows.
 
 This script only writes metric_result rows for feature missing_rate. It does
-not run evaluation and does not write alert_event.
+not run evaluation and does not write alert_event. CH-only runtime must not
+depend on this output.
 
 Usage:
   cd backend

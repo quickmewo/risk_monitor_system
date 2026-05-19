@@ -9,7 +9,7 @@ export interface AlertCenterParams {
   country?: string
   level?: string
   keyword?: string
-  source?: 'all' | 'clickhouse' | 'seed'
+  source?: 'all' | 'clickhouse' | 'seed' // seed/all are non-product compatibility paths
   page?: number
   page_size?: number
 }

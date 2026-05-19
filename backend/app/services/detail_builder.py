@@ -1,4 +1,4 @@
-"""Build object/alert detail payloads from metric_result rows."""
+"""Build object/alert detail payloads from metric rows or event-backed DTOs."""
 from __future__ import annotations
 
 import json

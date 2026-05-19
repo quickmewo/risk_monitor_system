@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.services.clickhouse_mapping import resolve_clickhouse_table
+from app.services.clickhouse_mapping import get_model_score_config, get_rule_column, resolve_clickhouse_table
 from app.services.metric_calculators.base import MetricCalculationRequest
 from app.services.metric_calculators.data_provider import ClickHouseDataProvider, UnsafeClickHouseIdentifier
 
@@ -107,11 +107,11 @@ async def test_rule_rate_stats_uses_default_approval_column():
         _request(object_type="rule", object_code="approve", metric_code="approval_rate", source_column=None)
     )
 
-    assert stats["rule_column"] == "rule__approve"
+    assert stats["rule_column"] == get_rule_column("ID", "approve")
     assert stats["hit_count"] == 70
     assert stats["total_count"] == 100
     assert stats["rate"] == 0.7
-    assert "countIf(rule__approve = 1)" in provider.client.queries[0]
+    assert f"countIf({get_rule_column('ID', 'approve')} = 1)" in provider.client.queries[0]
 
 
 async def test_rule_rate_stats_infers_hit_rate_column_from_object_code():
@@ -121,8 +121,8 @@ async def test_rule_rate_stats_infers_hit_rate_column_from_object_code():
         _request(object_type="rule", object_code="high_risk_reject", metric_code="hit_rate", source_column=None)
     )
 
-    assert stats["rule_column"] == "rule__high_risk_reject"
-    assert "countIf(rule__high_risk_reject = 1)" in provider.client.queries[0]
+    assert stats["rule_column"] == get_rule_column("ID", "high_risk_reject")
+    assert f"countIf({get_rule_column('ID', 'high_risk_reject')} = 1)" in provider.client.queries[0]
 
 
 async def test_score_label_pairs_queries_clickhouse_with_safe_columns_and_filters():
@@ -150,11 +150,13 @@ async def test_score_label_pairs_queries_clickhouse_with_safe_columns_and_filter
     query = provider.client.queries[0]
     params = provider.client.params[0]
     assert "FROM udp.feature_id01" in query
-    assert "toFloat64(risk_score_model) AS score" in query
-    assert "toUInt8(y_label) AS label" in query
-    assert "risk_score_model IS NOT NULL" in query
-    assert "y_label IS NOT NULL" in query
-    assert "y_label IN (0, 1)" in query
+    score_column = get_model_score_config("ID", "risk_score_model")["score_column"]
+    label_column = get_model_score_config("ID", "risk_score_model")["label_column"]
+    assert f"toFloat64({score_column}) AS score" in query
+    assert f"toUInt8({label_column}) AS label" in query
+    assert f"{score_column} IS NOT NULL" in query
+    assert f"{label_column} IS NOT NULL" in query
+    assert f"{label_column} IN (0, 1)" in query
     assert "app_id = {app_id:String}" in query
     assert params["app_id"] == "app_175"
 

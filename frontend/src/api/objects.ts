@@ -4,7 +4,7 @@ import client from './client'
 export interface ObjectListParams {
   object_type?: string
   country?: string
-  source?: 'clickhouse' | 'seed'
+  source?: 'clickhouse' | 'seed' // seed is legacy/debug-only
   keyword?: string
   page?: number
   page_size?: number
@@ -20,7 +20,7 @@ export interface ObjectDetailParams {
   stat_date?: string
   granularity?: string
   country?: string
-  source?: 'clickhouse' | 'seed'
+  source?: 'clickhouse' | 'seed' // seed is legacy/debug-only
   aggregation_level?: string
   scene?: string
   os?: string
@@ -45,7 +45,7 @@ export interface ObjectTrendParams {
   granularity?: string
   aggregation_level?: string
   country?: string
-  source?: 'clickhouse' | 'seed'
+  source?: 'clickhouse' | 'seed' // seed is legacy/debug-only
   scene?: string
   os?: string
   customer_group?: string
@@ -67,7 +67,7 @@ export interface ObjectAlertsParams {
   end_date?: string
   granularity?: string
   level?: string
-  source?: 'clickhouse' | 'seed'
+  source?: 'clickhouse' | 'seed' // seed is legacy/debug-only
   page?: number
   page_size?: number
 }

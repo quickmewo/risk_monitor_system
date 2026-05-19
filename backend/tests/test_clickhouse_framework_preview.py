@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.main import app
 from app.routers import clickhouse_probe
+from app.services.clickhouse_mapping import get_rule_column
 
 
 class _FakeClickHouseClient:
@@ -93,7 +94,7 @@ async def test_framework_metric_preview_rule_approval_rate(monkeypatch):
     assert body["code"] == 0
     metric_result = body["data"]["metric_result"]
     assert metric_result["current_value"] == 0.72
-    assert metric_result["extra_json"]["rule_column"] == "rule__approve"
+    assert metric_result["extra_json"]["rule_column"] == get_rule_column("ID", "approve")
 
 
 async def test_framework_metric_preview_rule_hit_rate(monkeypatch):
@@ -110,7 +111,7 @@ async def test_framework_metric_preview_rule_hit_rate(monkeypatch):
     assert body["code"] == 0
     metric_result = body["data"]["metric_result"]
     assert metric_result["current_value"] == 0.13
-    assert metric_result["extra_json"]["rule_column"] == "rule__high_risk_reject"
+    assert metric_result["extra_json"]["rule_column"] == get_rule_column("ID", "high_risk_reject")
 
 
 async def test_framework_metric_preview_rejects_invalid_country(monkeypatch):

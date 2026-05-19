@@ -22,9 +22,6 @@
         <button :class="{ active: granularity === '1w' }" @click="setGranularity('1w')">周度</button>
       </div>
       <span class="ts">更新于 {{ statDate }} 06:00</span>
-      <button class="link-btn" :disabled="evalLoading" @click="triggerEvaluate">
-        {{ evalLoading ? '评估中...' : '重新评估' }}
-      </button>
     </div>
 
     <div class="main-layout" :style="mainLayoutStyle">
@@ -251,7 +248,6 @@ const total = ref(0)
 const selectedEventId = ref<number | null>(null)
 const detail = ref<AlertDetailResponse | null>(null)
 const loadError = ref<string | null>(null)
-const evalLoading = ref(false)
 const alertChartRef = ref<HTMLDivElement | null>(null)
 let alertChart: echarts.ECharts | null = null
 
@@ -369,7 +365,7 @@ const summaryCards = computed(() => {
 const emptyListText = computed(() => {
   if (sourceFilter.value === 'clickhouse') return '当前国家暂无 ClickHouse-generated 预警事件。'
   if (sourceFilter.value === 'seed') return '当前国家暂无 Seed 演示预警事件。'
-  return '暂无预警。若刚初始化数据库，请点击右侧"重新评估"生成 alert_event。'
+  return '暂无预警。'
 })
 const currentLegendLabel = computed(() => {
   const wi = detail.value?.window_info
@@ -882,20 +878,6 @@ async function selectAlert(item: AlertCenterItem) {
     detailLoading.value = false
   } finally {
     detailLoading.value = false
-  }
-}
-
-async function triggerEvaluate() {
-  evalLoading.value = true
-  try {
-    const { triggerEvaluateRun } = await import('../api/dimensions')
-    await triggerEvaluateRun(statDate.value, granularity.value === 'all' ? '1w' : granularity.value)
-    selectedEventId.value = null
-    await loadCenter()
-  } catch (e: unknown) {
-    loadError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    evalLoading.value = false
   }
 }
 

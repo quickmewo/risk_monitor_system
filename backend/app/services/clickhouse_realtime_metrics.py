@@ -8,7 +8,15 @@ from typing import Any
 
 from app.schemas.metric_result_dto import MetricResultDTO
 from app.services.clickhouse_client import ClickHouseClient
-from app.services.clickhouse_mapping import ClickHouseTableMapping, resolve_clickhouse_table
+from app.services.clickhouse_mapping import (
+    ClickHouseTableMapping,
+    get_date_column,
+    get_dimension_column,
+    get_feature_column,
+    get_model_score_config,
+    get_rule_column,
+    resolve_clickhouse_table,
+)
 from app.services.metric_calculators.base import MetricCalculationRequest
 from app.services.metric_calculators.baseline_resolver import BaselineResolver
 from app.services.metric_calculators.data_provider import ClickHouseDataProvider
@@ -362,12 +370,16 @@ async def _distinct_dimension_values(
     stat_date: str,
     dimension: str,
 ) -> list[str]:
-    column = {"scene": "scene", "os": "os", "customer_group": "segment"}[dimension]
+    column = {
+        "scene": get_dimension_column(mapping.country, "scene"),
+        "os": get_dimension_column(mapping.country, "os"),
+        "customer_group": get_dimension_column(mapping.country, "customer_group"),
+    }[dimension]
     payload = await client.execute(
         f"""
             SELECT DISTINCT {column} AS value
             FROM {mapping.full_table}
-            WHERE ds = toDate({{stat_date:String}})
+            WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
               AND {column} IS NOT NULL
               AND {column} != ''
             ORDER BY value
@@ -407,10 +419,10 @@ async def _distinct_app_ids(
 ) -> list[str]:
     payload = await client.execute(
         f"""
-            SELECT DISTINCT app_id AS app_id
+            SELECT DISTINCT {get_dimension_column(mapping.country, 'app_id')} AS app_id
             FROM {mapping.full_table}
-            WHERE ds = toDate({{stat_date:String}})
-              AND {_dimension_where_clause(scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
+            WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
+              AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
               AND app_id IS NOT NULL
               AND app_id != ''
             ORDER BY app_id
@@ -430,14 +442,14 @@ async def _distinct_app_channel_pairs(
 ) -> list[dict[str, str]]:
     payload = await client.execute(
         f"""
-            SELECT DISTINCT app_id AS app_id, channel AS channel
+            SELECT DISTINCT {get_dimension_column(mapping.country, 'app_id')} AS app_id, {get_dimension_column(mapping.country, 'channel')} AS channel
             FROM {mapping.full_table}
-            WHERE ds = toDate({{stat_date:String}})
-              AND {_dimension_where_clause(scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
-              AND app_id IS NOT NULL
-              AND app_id != ''
-              AND channel IS NOT NULL
-              AND channel != ''
+            WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
+              AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
+              AND {get_dimension_column(mapping.country, 'app_id')} IS NOT NULL
+              AND {get_dimension_column(mapping.country, 'app_id')} != ''
+              AND {get_dimension_column(mapping.country, 'channel')} IS NOT NULL
+              AND {get_dimension_column(mapping.country, 'channel')} != ''
             ORDER BY app_id, channel
             FORMAT JSON
         """,
@@ -480,19 +492,19 @@ async def build_clickhouse_trend(
 ) -> list[dict]:
     mapping = resolve_clickhouse_table(country)
     client = client or ClickHouseClient()
-    metric_expr = _trend_metric_expr(object_type, object_code, metric_code)
+    metric_expr = _trend_metric_expr(mapping.country, object_type, object_code, metric_code)
     if metric_expr is None:
         return []
     payload = await client.execute(
         f"""
             SELECT
-                toString(ds) AS stat_date,
+                toString({get_date_column(mapping.country)}) AS stat_date,
                 {metric_expr} AS value
             FROM {mapping.full_table}
-            WHERE ds >= toDate({{start_date:String}})
-              AND ds <= toDate({{end_date:String}})
-            GROUP BY ds
-            ORDER BY ds
+            WHERE {get_date_column(mapping.country)} >= toDate({{start_date:String}})
+              AND {get_date_column(mapping.country)} <= toDate({{end_date:String}})
+            GROUP BY {get_date_column(mapping.country)}
+            ORDER BY {get_date_column(mapping.country)}
             FORMAT JSON
         """,
         params={"start_date": start_date, "end_date": end_date},
@@ -532,7 +544,7 @@ async def _feature_credit_score_rows(
                 app_id=app_id,
                 channel=channel,
                 aggregation_level=aggregation_level,
-                source_column="credit_score",
+                source_column=get_feature_column(mapping.country, "credit_score"),
             )
         ]
 
@@ -550,7 +562,7 @@ async def _feature_credit_score_rows(
         app_id=app_id,
         channel=channel,
         aggregation_level=aggregation_level,
-        source_column="credit_score",
+        source_column=get_feature_column(mapping.country, "credit_score"),
     )
     total_count = int(missing_rate_row.sample_count or 0)
     rows = [missing_rate_row]
@@ -609,13 +621,14 @@ async def _model_score_rows(
     aggregation_level: str,
 ) -> list[MetricResultDTO]:
     rows = []
+    model_score_config = get_model_score_config(mapping.country, "risk_score_model")
     for code in ("mean", "std", "skew", "auc", "top10_lift"):
         extra_params = (
             {
-                "label_column": "y_label",
-                "positive_label": 1,
-                "positive_label_meaning": "bad_sample",
-                "score_direction": "higher_risk",
+                "label_column": model_score_config["label_column"],
+                "positive_label": model_score_config["positive_label"],
+                "positive_label_meaning": model_score_config["positive_label_meaning"],
+                "score_direction": model_score_config["score_direction"],
             }
             if code in {"auc", "top10_lift"}
             else None
@@ -634,7 +647,7 @@ async def _model_score_rows(
                 app_id=app_id,
                 channel=channel,
                 aggregation_level=aggregation_level,
-                source_column="risk_score_model",
+                source_column=model_score_config["score_column"],
                 extra_params=extra_params,
             )
         )
@@ -655,7 +668,7 @@ async def _rule_rows(
     aggregation_level: str,
 ) -> list[MetricResultDTO]:
     metric_code = "approval_rate" if object_code == "approve" else "hit_rate"
-    rule_column = "rule__approve" if object_code == "approve" else "rule__high_risk_reject"
+    rule_column = get_rule_column(mapping.country, object_code)
     return [
         await _framework_metric(
             client=client,
@@ -691,19 +704,19 @@ async def _credit_score_psi(
             WITH
             current AS (
                 SELECT
-                    {_credit_score_bin_expr()} AS bin,
+                    {_credit_score_bin_expr(mapping.country)} AS bin,
                     count() AS cnt
                 FROM {mapping.full_table}
-                WHERE {_where_clause(scene, os, customer_group, app_id, channel)}
+                WHERE {_where_clause(mapping.country, scene, os, customer_group, app_id, channel)}
                 GROUP BY bin
             ),
             baseline AS (
                 SELECT
-                    {_credit_score_bin_expr()} AS bin,
+                    {_credit_score_bin_expr(mapping.country)} AS bin,
                     count() AS cnt
                 FROM {mapping.full_table}
-                WHERE ds < toDate({{stat_date:String}})
-                  AND {_dimension_where_clause(scene, os, customer_group, app_id, channel)}
+                WHERE {get_date_column(mapping.country)} < toDate({{stat_date:String}})
+                  AND {_dimension_where_clause(mapping.country, scene, os, customer_group, app_id, channel)}
                 GROUP BY bin
             ),
             totals AS (
@@ -846,22 +859,29 @@ async def _framework_metric(
     return metric
 
 
-def _where_clause(scene: str, os: str, customer_group: str, app_id: str, channel: str) -> str:
-    return "ds = toDate({stat_date:String}) AND " + _dimension_where_clause(scene, os, customer_group, app_id, channel)
+def _where_clause(country: str, scene: str, os: str, customer_group: str, app_id: str, channel: str) -> str:
+    return f"{get_date_column(country)} = toDate({{stat_date:String}}) AND " + _dimension_where_clause(
+        country,
+        scene,
+        os,
+        customer_group,
+        app_id,
+        channel,
+    )
 
 
-def _dimension_where_clause(scene: str, os: str, customer_group: str, app_id: str, channel: str) -> str:
+def _dimension_where_clause(country: str, scene: str, os: str, customer_group: str, app_id: str, channel: str) -> str:
     clauses = ["1 = 1"]
     if scene != "ALL":
-        clauses.append("scene = {scene:String}")
+        clauses.append(f"{get_dimension_column(country, 'scene')} = {{scene:String}}")
     if os != "ALL":
-        clauses.append("os = {os:String}")
+        clauses.append(f"{get_dimension_column(country, 'os')} = {{os:String}}")
     if customer_group != "ALL":
-        clauses.append("segment = {customer_group:String}")
+        clauses.append(f"{get_dimension_column(country, 'customer_group')} = {{customer_group:String}}")
     if app_id != "ALL":
-        clauses.append("app_id = {app_id:String}")
+        clauses.append(f"{get_dimension_column(country, 'app_id')} = {{app_id:String}}")
     if channel != "ALL":
-        clauses.append("channel = {channel:String}")
+        clauses.append(f"{get_dimension_column(country, 'channel')} = {{channel:String}}")
     return " AND ".join(clauses)
 
 
@@ -880,33 +900,38 @@ def _where_params(scene: str, os: str, customer_group: str, app_id: str, channel
     return params
 
 
-def _credit_score_bin_expr() -> str:
-    return """
+def _credit_score_bin_expr(country: str) -> str:
+    feature_column = get_feature_column(country, "credit_score")
+    return f"""
         multiIf(
-            isNull(credit_score), 'missing',
-            credit_score < 400, '300-399',
-            credit_score < 500, '400-499',
-            credit_score < 600, '500-599',
-            credit_score < 700, '600-699',
+            isNull({feature_column}), 'missing',
+            {feature_column} < 400, '300-399',
+            {feature_column} < 500, '400-499',
+            {feature_column} < 600, '500-599',
+            {feature_column} < 700, '600-699',
             '700+'
         )
     """
 
 
-def _trend_metric_expr(object_type: str, object_code: str, metric_code: str) -> str | None:
+def _trend_metric_expr(country: str, object_type: str, object_code: str, metric_code: str) -> str | None:
     if object_type == "feature" and object_code == "credit_score" and metric_code == "missing_rate":
-        return "countIf(isNull(credit_score)) / nullIf(count(), 0)"
+        feature_column = get_feature_column(country, object_code)
+        return f"countIf(isNull({feature_column})) / nullIf(count(), 0)"
     if object_type == "model_score" and object_code == "risk_score_model":
+        score_column = get_model_score_config(country, object_code)["score_column"]
         if metric_code == "mean":
-            return "avg(risk_score_model)"
+            return f"avg({score_column})"
         if metric_code == "std":
-            return "stddevSamp(risk_score_model)"
+            return f"stddevSamp({score_column})"
         if metric_code == "skew":
-            return "skewSamp(risk_score_model)"
+            return f"skewSamp({score_column})"
     if object_type == "rule" and object_code == "approve" and metric_code == "approval_rate":
-        return "countIf(rule__approve = 1) / nullIf(count(), 0)"
+        rule_column = get_rule_column(country, object_code)
+        return f"countIf({rule_column} = 1) / nullIf(count(), 0)"
     if object_type == "rule" and object_code == "high_risk_reject" and metric_code == "hit_rate":
-        return "countIf(rule__high_risk_reject = 1) / nullIf(count(), 0)"
+        rule_column = get_rule_column(country, object_code)
+        return f"countIf({rule_column} = 1) / nullIf(count(), 0)"
     return None
 
 

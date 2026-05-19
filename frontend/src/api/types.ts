@@ -15,7 +15,7 @@ export interface AlertCenterSummary {
   p1_count: number
   total_objects: number
   by_object_type: Record<string, number>
-  summary_basis?: 'monitor_target' | string
+  summary_basis?: 'alert_event' | 'monitor_target' | string
   monitor_target_count?: number
   monitor_target_by_object_type?: Record<string, number>
   p0_target_count?: number
@@ -393,4 +393,6 @@ export interface EvaluateRunResponse {
   visible_count: number
   suppressed_count: number
   eval_counts: Record<string, number>
+  warning?: string
+  runtime_source?: string
 }

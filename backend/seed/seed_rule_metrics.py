@@ -1,7 +1,8 @@
-"""Generate demo rule metric_result rows with specific scope dimensions.
+"""LEGACY: generate demo rule metric_result rows with specific scope dimensions.
 
 This script writes metric_result rows for rule objects (rule_reject_age_gt_60).
 Scene/os/customer_group are specific scopes; app_id/channel may be ALL.
+CH-only runtime must not depend on this output.
 
 Usage:
   cd backend

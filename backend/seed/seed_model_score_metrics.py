@@ -1,4 +1,4 @@
-"""Generate demo model_score metric_result rows with specific scope dimensions.
+"""LEGACY: generate demo model_score metric_result rows with specific scope dimensions.
 
 Scope: scene / os / customer_group are always specific values (never ALL).
 Locate dimensions: app_id / channel may be ALL (parent aggregation).
@@ -14,6 +14,8 @@ Metrics seeded (真实告警指标):
 Metrics seeded (展示型指标):
   - ks, psi, mean, std, skew
     本轮不新增 active 告警规则，默认不生成 alert_event
+
+CH-only runtime must not depend on this output.
 
 Usage:
   cd backend && python3 seed/seed_model_score_metrics.py

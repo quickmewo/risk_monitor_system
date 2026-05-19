@@ -33,11 +33,13 @@ from app.services.clickhouse_realtime_metrics import (
 
 router = APIRouter(prefix="/objects", tags=["objects"])
 
+LEGACY_SOURCE_DEPRECATED_MESSAGE = (
+    "legacy source is deprecated; use source=seed only for explicit legacy/debug access."
+)
+
 
 def _normalize_source(source: str) -> str | None:
     normalized = (source or "clickhouse").strip().lower()
-    if normalized == "legacy":
-        return "seed"
     if normalized in {"clickhouse", "seed"}:
         return normalized
     return None
@@ -70,9 +72,12 @@ async def list_objects(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        raw_source = (source or "clickhouse").strip().lower()
+        if raw_source == "legacy":
+            return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
         source = _normalize_source(source)
         if source is None:
-            return err("source must be one of: clickhouse, seed, legacy", code=400)
+            return err("source must be one of: clickhouse, seed", code=400)
         if source == "clickhouse":
             rows = list_clickhouse_objects(country=country, object_type=object_type, keyword=keyword)
             total = len(rows)
@@ -80,6 +85,8 @@ async def list_objects(
             return ok({"total": total, "page": page, "page_size": page_size, "items": rows[offset:offset + page_size]})
 
         c, _ = _country_filter(country)
+        # LEGACY: source=seed remains available only for explicit debug/demo
+        # access until the legacy router is split from the product runtime.
         filters = []
         if object_type:
             filters.append(MonitorObject.object_type == object_type)
@@ -123,9 +130,12 @@ async def object_trend(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        raw_source = (source or "clickhouse").strip().lower()
+        if raw_source == "legacy":
+            return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
         source = _normalize_source(source)
         if source is None:
-            return err("source must be one of: clickhouse, seed, legacy", code=400)
+            return err("source must be one of: clickhouse, seed", code=400)
         c, _ = _country_filter(country)
         rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
         rules = list(rules_r.scalars().all())
@@ -302,9 +312,12 @@ async def object_detail(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        raw_source = (source or "clickhouse").strip().lower()
+        if raw_source == "legacy":
+            return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
         source = _normalize_source(source)
         if source is None:
-            return err("source must be one of: clickhouse, seed, legacy", code=400)
+            return err("source must be one of: clickhouse, seed", code=400)
         c, _ = _country_filter(country)
         if source == "clickhouse":
             obj = get_clickhouse_object(object_type, object_code, c or "ID")

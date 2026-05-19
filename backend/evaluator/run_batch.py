@@ -1,5 +1,7 @@
 """
-Top-level batch orchestrator for the risk monitoring evaluator.
+LEGACY: Top-level batch orchestrator for the old risk monitoring evaluator.
+It reads persisted MetricResult rows and writes AlertEvent rows, and is not
+used by the CH-only runtime.
 
 Steps:
   1. Load all active rules from DB

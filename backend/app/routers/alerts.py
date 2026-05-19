@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.models import AlertEvent, MonitorObject, AlertRuleConfig, MetricResult
+from app.models import AlertEvent, MonitorObject, AlertRuleConfig
 from app.routers.common import ok, err
 from app.services.detail_builder import (
     build_active_metric_alerts,
@@ -26,6 +26,9 @@ from app.services.object_distribution_builder import build_chart_blocks
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
+LEGACY_SOURCE_DEPRECATED_MESSAGE = (
+    "legacy source is deprecated; use source=seed only for explicit legacy/debug access."
+)
 
 TEST_OBJECT_FILTERS = (
     lambda model: [
@@ -53,6 +56,9 @@ async def alerts_center(
 ):
     try:
         mode = mode if mode in {"date", "latest"} else "latest"
+        raw_source = (source or "clickhouse").strip().lower()
+        if raw_source == "legacy":
+            return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
         source = normalize_source(source)
         if not source:
             return err("source must be one of: all, clickhouse, seed", code=400)
@@ -99,29 +105,6 @@ async def alerts_center(
         total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters))
         total = total_r.scalar() or 0
 
-        target_filters = TEST_OBJECT_FILTERS(MetricResult)
-        if mode == "date" and stat_date:
-            target_filters.append(MetricResult.stat_date == stat_date)
-        if granularity != "all":
-            target_filters.append(MetricResult.granularity == granularity)
-        if country:
-            target_filters.append(MetricResult.country == country)
-
-        monitor_targets_sq = (
-            select(MetricResult.object_type, MetricResult.object_code, MetricResult.metric_code)
-            .where(*target_filters)
-            .distinct()
-            .subquery()
-        )
-        monitor_target_count_r = await db.execute(select(func.count()).select_from(monitor_targets_sq))
-        monitor_target_count = monitor_target_count_r.scalar() or 0
-        monitor_target_type_r = await db.execute(
-            select(monitor_targets_sq.c.object_type, func.count())
-            .select_from(monitor_targets_sq)
-            .group_by(monitor_targets_sq.c.object_type)
-        )
-        monitor_target_by_object_type = {row[0]: row[1] for row in monitor_target_type_r.all()}
-
         p0_targets_r = await db.execute(
             select(AlertEvent.object_type, AlertEvent.object_code, AlertEvent.metric_code)
             .where(*base_filters, AlertEvent.level == "P0")
@@ -136,15 +119,13 @@ async def alerts_center(
         p1_targets = set(p1_targets_r.all()) - p0_targets
         p0_target_count = len(p0_targets)
         p1_target_count = len(p1_targets)
-        if source != "all":
-            # Source-specific validation is alert_event based. Legacy metric_result
-            # rows do not carry source metadata, so avoid mixing them into CH-only
-            # or seed-only summary cards.
-            monitor_target_count = p0_target_count + p1_target_count
-            monitor_target_by_object_type = by_object_type
-            normal_target_count = 0
-        else:
-            normal_target_count = max(monitor_target_count - p0_target_count - p1_target_count, 0)
+
+        # Summary cards for the default runtime are now alert_event based so the
+        # page does not silently mix ClickHouse alert_event data with legacy
+        # SQLite metric_result coverage counts.
+        monitor_target_count = p0_target_count + p1_target_count
+        monitor_target_by_object_type = by_object_type
+        normal_target_count = 0
 
         # items: use item_filters = base_filters + object_type (tab 过滤作用于列表)
         item_filters = base_filters.copy()
@@ -194,7 +175,7 @@ async def alerts_center(
                 "p1_count": p1_count,
                 "total_objects": total_objects,
                 "by_object_type": by_object_type,
-                "summary_basis": "monitor_target",
+                "summary_basis": "alert_event",
                 "monitor_target_count": monitor_target_count,
                 "monitor_target_by_object_type": monitor_target_by_object_type,
                 "p0_target_count": p0_target_count,
@@ -246,30 +227,9 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
         )
         rules = list(rules_r.scalars().all())
 
-        # NOTE(current): sibling metrics are matched on the same object +
-        # stat_date + scope + locate dimensions, but *not* on granularity.
-        # This allows the feature object page to show missing_rate/1d and
-        # psi/1w side by side on the same card set.
-        # TODO(future): if real systems need "latest value per metric" across
-        # different frequencies/as_of_time, this query must be redesigned.
-        sibling_r = await db.execute(
-            select(MetricResult).where(
-                MetricResult.object_type == ev.object_type,
-                MetricResult.object_code == ev.object_code,
-                MetricResult.stat_date == ev.stat_date,
-                MetricResult.country == ev.country,
-                MetricResult.scene == ev.scene,
-                MetricResult.os == ev.os,
-                MetricResult.customer_group == ev.customer_group,
-                MetricResult.aggregation_level == ev.aggregation_level,
-                MetricResult.app_id == ev.app_id,
-                MetricResult.channel == ev.channel,
-            ).order_by(MetricResult.metric_code)
-        )
-        sibling_rows = sibling_r.scalars().all()
         if is_clickhouse_generated(ev, reason_struct):
             try:
-                ch_rows = await build_clickhouse_metric_rows(
+                sibling_rows = await build_clickhouse_metric_rows(
                     object_type=ev.object_type,
                     object_code=ev.object_code,
                     stat_date=ev.stat_date,
@@ -287,7 +247,31 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
                     "ClickHouse sibling metrics failed",
                     {"event_id": event_id, "source": "clickhouse", "error": str(exc)},
                 )
-            sibling_rows = ch_rows
+        else:
+            # LEGACY: seed/debug event detail continues to read persisted
+            # metric_result sibling rows until the legacy demo path is fully
+            # isolated from the main product runtime.
+            from app.models import MetricResult
+
+            # NOTE(current): sibling metrics are matched on the same object +
+            # stat_date + scope + locate dimensions, but *not* on granularity.
+            # This allows the feature object page to show missing_rate/1d and
+            # psi/1w side by side on the same card set.
+            sibling_r = await db.execute(
+                select(MetricResult).where(
+                    MetricResult.object_type == ev.object_type,
+                    MetricResult.object_code == ev.object_code,
+                    MetricResult.stat_date == ev.stat_date,
+                    MetricResult.country == ev.country,
+                    MetricResult.scene == ev.scene,
+                    MetricResult.os == ev.os,
+                    MetricResult.customer_group == ev.customer_group,
+                    MetricResult.aggregation_level == ev.aggregation_level,
+                    MetricResult.app_id == ev.app_id,
+                    MetricResult.channel == ev.channel,
+                ).order_by(MetricResult.metric_code)
+            )
+            sibling_rows = sibling_r.scalars().all()
 
         # Peer events: visible alert_events sharing the same dimension key
         # (without granularity filter) so that KPI card status reflects the

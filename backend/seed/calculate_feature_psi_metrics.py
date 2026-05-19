@@ -1,7 +1,8 @@
-"""Calculate feature PSI metrics from feature_distribution_snapshot.
+"""LEGACY: calculate feature PSI metric_result rows from snapshots.
 
 This script only writes metric_result rows for feature PSI. It does not run
-evaluation and does not write alert_event.
+evaluation and does not write alert_event. CH-only runtime must not depend on
+this output.
 
 Usage:
   cd backend
