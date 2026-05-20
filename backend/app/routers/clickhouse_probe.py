@@ -262,7 +262,7 @@ def _validate_framework_stat_date(stat_date: str) -> str:
 
 def _framework_source_column(country: str, object_type: str, object_code: str) -> str | None:
     if object_type == "feature":
-        return get_feature_column(country, object_code)
+        return object_code
     if object_type == "model_score":
         return get_model_score_config(country, object_code)["score_column"]
     return None
@@ -301,11 +301,11 @@ async def table_summary(country: str = Query("ID")):
             count() AS total_rows,
             min({get_date_column(mapping.country)}) AS min_ds,
             max({get_date_column(mapping.country)}) AS max_ds,
-            uniqExact({get_dimension_column(mapping.country, 'scene')}) AS scene_count,
-            uniqExact({get_dimension_column(mapping.country, 'customer_group')}) AS segment_count,
-            uniqExact({get_dimension_column(mapping.country, 'os')}) AS os_count,
-            uniqExact({get_dimension_column(mapping.country, 'app_id')}) AS app_count,
-            uniqExact({get_dimension_column(mapping.country, 'channel')}) AS channel_count,
+            uniqExact({get_dimension_column(mapping.country, 'scene', mapping.bid)}) AS scene_count,
+            uniqExact({get_dimension_column(mapping.country, 'customer_group', mapping.bid)}) AS segment_count,
+            uniqExact({get_dimension_column(mapping.country, 'os', mapping.bid)}) AS os_count,
+            uniqExact({get_dimension_column(mapping.country, 'app_id', mapping.bid)}) AS app_count,
+            uniqExact({get_dimension_column(mapping.country, 'channel', mapping.bid)}) AS channel_count,
             uniqExact(exp__risk_model_ab) AS exp_group_count
         FROM {mapping.full_table}
     """
@@ -326,11 +326,11 @@ async def dimensions(country: str = Query("ID")):
     client = get_clickhouse_client()
     sql = f"""
         SELECT
-            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'scene')})) AS scenes,
-            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'customer_group')})) AS segments,
-            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'os')})) AS os_list,
-            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'app_id')})) AS app_ids,
-            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'channel')})) AS channels,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'scene', mapping.bid)})) AS scenes,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'customer_group', mapping.bid)})) AS segments,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'os', mapping.bid)})) AS os_list,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'app_id', mapping.bid)})) AS app_ids,
+            arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'channel', mapping.bid)})) AS channels,
             arraySort(groupArrayDistinct(exp__risk_model_ab)) AS exp_groups
         FROM {mapping.full_table}
     """
@@ -368,7 +368,7 @@ async def metric_preview(country: str = Query("ID")):
                 countIf({get_rule_column(mapping.country, 'approve')} = 1) AS approved,
                 approved / total AS approval_rate
             FROM {table}
-            WHERE {get_dimension_column(mapping.country, 'scene')} = 'approval'
+            WHERE {get_dimension_column(mapping.country, 'scene', mapping.bid)} = 'approval'
             GROUP BY {get_date_column(mapping.country)}
             ORDER BY {get_date_column(mapping.country)}
         """,
@@ -379,7 +379,7 @@ async def metric_preview(country: str = Query("ID")):
                 countIf({get_rule_column(mapping.country, 'high_risk_reject')} = 1) AS hit_count,
                 hit_count / total AS hit_rate
             FROM {table}
-            WHERE {get_dimension_column(mapping.country, 'scene')} = 'approval'
+            WHERE {get_dimension_column(mapping.country, 'scene', mapping.bid)} = 'approval'
             GROUP BY {get_date_column(mapping.country)}
             ORDER BY {get_date_column(mapping.country)}
         """,
@@ -507,7 +507,7 @@ async def framework_metric_preview(
     except (UnsupportedMetricPreviewParameter, MetricCalculationError) as exc:
         return _error("unsupported framework metric preview parameter", {"error": str(exc)})
 
-    extra_params = {}
+    extra_params = {"clickhouse_bid": mapping.bid}
     if rule_column:
         extra_params["rule_column"] = rule_column
     try:
@@ -545,7 +545,7 @@ async def framework_metric_preview(
     readiness = check_metric_readiness(
         request,
         spec,
-        data_provider=None,
+        data_provider=provider,
         baseline_resolver=baseline_resolver,
     )
 

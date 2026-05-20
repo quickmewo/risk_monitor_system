@@ -136,7 +136,7 @@ async def seed_rule_metrics(session) -> dict[str, object]:
                         baseline_value=baseline_value,
                         delta_value=delta_value,
                         delta_ratio=delta_ratio,
-                        extra_json=json.dumps({"data_source": "mock"}),
+                        extra_json=json.dumps({"data_source": "mock", "group_compare": {"xAxis": ["G1", "G2", "G3", "G4"], "baseline": [6.5, 8.0, 4.2, 9.5], "current": [24.0, 38.0, 15.1, 41.0], "unit": "%"}}),
                         update_time=datetime.utcnow(),
                     )
                 )

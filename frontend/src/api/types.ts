@@ -372,6 +372,11 @@ export interface EffectiveRuleResponse {
 /* ============================================================
    Dimensions
    ============================================================ */
+export interface MetricAvailabilityWindow {
+  available_stat_dates: string[]
+  latest_stat_date: string | null
+}
+
 export interface DimensionOptions {
   country: string[]
   scene: string[]
@@ -382,6 +387,17 @@ export interface DimensionOptions {
   granularity: string[]
   object_type: string[]
   metric_code_by_type: Record<string, string[]>
+  stat_date?: string[]
+  feature_count?: number
+  source?: string
+  latest_stat_date?: string | null
+  available_stat_dates?: string[]
+  table_date_range?: { min_ds: string | null; max_ds: string | null }
+  metric_availability?: {
+    feature?: {
+      missing_rate?: MetricAvailabilityWindow
+    }
+  }
 }
 
 /* ============================================================

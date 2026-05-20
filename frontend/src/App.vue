@@ -46,12 +46,17 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { RouterLink, RouterView } from 'vue-router'
-import { currentCountry, setCountry, AVAILABLE_COUNTRIES, initCountryFromUrl } from './stores/country'
+import { currentCountry, setCountry, AVAILABLE_COUNTRIES, initCountryFromUrl, loadAvailableCountries } from './stores/country'
 
 const route = useRoute()
 initCountryFromUrl()
+
+onMounted(async () => {
+  await loadAvailableCountries()
+})
 </script>
 
 <style>

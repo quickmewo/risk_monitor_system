@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from typing import Optional
 from fastapi import APIRouter, Depends
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import MonitorObject, MetricResult, AlertEvent, AlertRuleConfig
@@ -38,11 +38,30 @@ LEGACY_SOURCE_DEPRECATED_MESSAGE = (
 )
 
 
-def _normalize_source(source: str) -> str | None:
-    normalized = (source or "clickhouse").strip().lower()
+def _normalize_source(source: Optional[str]) -> str | None:
+    if source is None:
+        return None
+    normalized = source.strip().lower()
     if normalized in {"clickhouse", "seed"}:
         return normalized
     return None
+
+
+def _default_source_for_request(
+    *,
+    object_type: Optional[str],
+    object_code: Optional[str] = None,
+    country: Optional[str] = None,
+    keyword: Optional[str] = None,
+) -> str:
+    normalized_country, _ = _country_filter(country)
+    if object_type != "feature":
+        return "seed"
+    if object_code:
+        return "clickhouse" if get_clickhouse_object("feature", object_code, normalized_country or "ID") else "seed"
+    if list_clickhouse_objects(country=normalized_country or "ID", object_type="feature", keyword=keyword):
+        return "clickhouse"
+    return "seed"
 
 
 def _country_filter(country: Optional[str]) -> tuple[Optional[str], list]:
@@ -66,16 +85,16 @@ async def list_objects(
     object_type: Optional[str] = None,
     country: Optional[str] = None,
     keyword: Optional[str] = None,
-    source: str = "clickhouse",
+    source: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        raw_source = (source or "clickhouse").strip().lower()
+        raw_source = (source or _default_source_for_request(object_type=object_type, country=country, keyword=keyword)).strip().lower()
         if raw_source == "legacy":
             return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
-        source = _normalize_source(source)
+        source = _normalize_source(raw_source)
         if source is None:
             return err("source must be one of: clickhouse, seed", code=400)
         if source == "clickhouse":
@@ -90,11 +109,11 @@ async def list_objects(
         filters = []
         if object_type:
             filters.append(MonitorObject.object_type == object_type)
-        if c:
-            filters.append(MonitorObject.country == c)
         if keyword:
             kw = f"%{keyword}%"
             filters.append(or_(MonitorObject.object_code.like(kw), MonitorObject.object_name.like(kw)))
+        if c:
+            filters.append(or_(MonitorObject.country == c, MonitorObject.country == "ALL"))
 
         total_r = await db.execute(select(func.count()).select_from(MonitorObject).where(*filters))
         total = total_r.scalar() or 0
@@ -126,14 +145,14 @@ async def object_trend(
     customer_group: str = "ALL",
     app_id: str = "ALL",
     channel: str = "ALL",
-    source: str = "clickhouse",
+    source: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        raw_source = (source or "clickhouse").strip().lower()
+        raw_source = (source or _default_source_for_request(object_type=object_type, object_code=object_code, country=country)).strip().lower()
         if raw_source == "legacy":
             return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
-        source = _normalize_source(source)
+        source = _normalize_source(raw_source)
         if source is None:
             return err("source must be one of: clickhouse, seed", code=400)
         c, _ = _country_filter(country)
@@ -178,7 +197,6 @@ async def object_trend(
         filters = [
             MetricResult.object_type == object_type,
             MetricResult.object_code == object_code,
-            MetricResult.granularity == granularity,
             MetricResult.stat_date >= start_date,
             MetricResult.stat_date <= end_date,
             MetricResult.aggregation_level == aggregation_level,
@@ -198,6 +216,27 @@ async def object_trend(
 
         mr_r = await db.execute(select(MetricResult).where(*filters).order_by(MetricResult.metric_code, MetricResult.stat_date))
         rows = mr_r.scalars().all()
+        if not rows and c:
+            fallback_filters = [
+                MetricResult.object_type == object_type,
+                MetricResult.object_code == object_code,
+                MetricResult.stat_date >= start_date,
+                MetricResult.stat_date <= end_date,
+                MetricResult.aggregation_level == aggregation_level,
+                or_(MetricResult.country == c, MetricResult.country == "ALL"),
+            ]
+            fallback_filters.extend([
+                MetricResult.scene == scene,
+                MetricResult.os == os,
+                MetricResult.customer_group == customer_group,
+                MetricResult.app_id == app_id,
+                MetricResult.channel == channel,
+            ])
+            if metric_code:
+                codes = [co.strip() for co in metric_code.split(",")]
+                fallback_filters.append(MetricResult.metric_code.in_(codes))
+            fallback_r = await db.execute(select(MetricResult).where(*fallback_filters).order_by(MetricResult.metric_code, MetricResult.stat_date))
+            rows = fallback_r.scalars().all()
 
         # Group by metric_code
         from collections import defaultdict
@@ -308,14 +347,14 @@ async def object_detail(
     customer_group: str = "ALL",
     app_id: str = "ALL",
     channel: str = "ALL",
-    source: str = "clickhouse",
+    source: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        raw_source = (source or "clickhouse").strip().lower()
+        raw_source = (source or _default_source_for_request(object_type=object_type, object_code=object_code, country=country)).strip().lower()
         if raw_source == "legacy":
             return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
-        source = _normalize_source(source)
+        source = _normalize_source(raw_source)
         if source is None:
             return err("source must be one of: clickhouse, seed", code=400)
         c, _ = _country_filter(country)
@@ -372,7 +411,13 @@ async def object_detail(
                 "chart_type": chart_type,
             })
 
-        obj_r = await db.execute(select(MonitorObject).where(MonitorObject.object_type == object_type, MonitorObject.object_code == object_code))
+        obj_filters = [
+            MonitorObject.object_type == object_type,
+            MonitorObject.object_code == object_code,
+        ]
+        if c:
+            obj_filters.append(or_(MonitorObject.country == c, MonitorObject.country == "ALL"))
+        obj_r = await db.execute(select(MonitorObject).where(*obj_filters))
         obj = obj_r.scalars().first()
         if obj is None:
             return err(f"MonitorObject {object_type}/{object_code} not found", code=404)
@@ -387,7 +432,6 @@ async def object_detail(
         mr_filters = [
             MetricResult.object_type == object_type,
             MetricResult.object_code == object_code,
-            MetricResult.granularity == granularity,
             MetricResult.aggregation_level == aggregation_level,
         ]
         if stat_date:
@@ -395,8 +439,19 @@ async def object_detail(
         if c:
             mr_filters.append(MetricResult.country == c)
 
-        mr_r = await db.execute(select(MetricResult).where(*mr_filters).order_by(MetricResult.metric_code).limit(50))
+        mr_r = await db.execute(select(MetricResult).where(*mr_filters).order_by(MetricResult.metric_code))
         metric_rows = mr_r.scalars().all()
+        if not metric_rows and c:
+            fallback_filters = [
+                MetricResult.object_type == object_type,
+                MetricResult.object_code == object_code,
+                MetricResult.aggregation_level == aggregation_level,
+                or_(MetricResult.country == c, MetricResult.country == "ALL"),
+            ]
+            if stat_date:
+                fallback_filters.append(MetricResult.stat_date == stat_date)
+            fallback_r = await db.execute(select(MetricResult).where(*fallback_filters).order_by(MetricResult.metric_code))
+            metric_rows = fallback_r.scalars().all()
 
         kpi_cards = build_kpi_cards(object_type, metric_rows, rules)
         latest_metrics = [serialize_metric_row(row, rules) for row in metric_rows]

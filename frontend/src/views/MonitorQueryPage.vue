@@ -165,7 +165,8 @@
                   <span><span class="ld" style="background:rgba(160,172,200,.5)"></span>基线</span>
                 </div>
               </div>
-              <div ref="distChartRef" style="width:100%;height:220px"></div>
+              <div v-if="detail.distribution?.xAxis?.length" ref="distChartRef" style="width:100%;height:220px"></div>
+              <div v-else class="q-empty">暂无真实分布数据</div>
             </div>
 
             <div class="expander">
@@ -222,9 +223,7 @@ import * as echarts from 'echarts'
 import { getDimensionOptions } from '../api/dimensions'
 import { getObjectAlerts, getObjectDetail, getObjects, getObjectTrend } from '../api/objects'
 import type { DimensionOptions, MonitorObject, ObjectAlertItem, ObjectDetailResponse, ObjectTrendResponse, DistributionPayload, KpiCard } from '../api/types'
-import { currentCountry } from '../stores/country'
-
-const SEED_DATE = '2026-05-07'
+import { currentCountry, loadAvailableCountries } from '../stores/country'
 
 const route = useRoute()
 const loading = ref(false)
@@ -237,7 +236,7 @@ const appFilter = ref('ALL')
 const channelFilter = ref('ALL')
 const customerGroupFilter = ref('ALL')
 const orderStatus = ref('apply')
-const statDate = ref(SEED_DATE)
+const statDate = ref('')
 const baselineMode = ref('30d')
 const quickStatus = ref('all')
 const objects = ref<MonitorObject[]>([])
@@ -483,9 +482,16 @@ function renderChart() {
 
 function renderDistChart() {
   if (!distChartRef.value || !detail.value) return
+  const payload = chartPayload(detail.value.distribution)
+  if (!payload) {
+    if (distChart) {
+      distChart.dispose()
+      distChart = null
+    }
+    return
+  }
   if (distChart) distChart.dispose()
   distChart = echarts.init(distChartRef.value)
-  const payload = chartPayload(detail.value.distribution, detail.value.chart_type)
   distChart.setOption({
     tooltip: { trigger: 'axis' },
     legend: { top: 0, right: 0, textStyle: { color: '#5a6280', fontSize: 12 } },
@@ -499,15 +505,9 @@ function renderDistChart() {
   })
 }
 
-function chartPayload(payload: DistributionPayload | null | undefined, chartType?: string | null): DistributionPayload {
+function chartPayload(payload: DistributionPayload | null | undefined): DistributionPayload | null {
   if (payload?.xAxis?.length && payload.current?.length && payload.baseline?.length) return payload
-  if (chartType === 'group_compare') {
-    return { xAxis: ['G1', 'G2', 'G3', 'G4'], baseline: [6.5, 8.0, 4.2, 9.5], current: [24.0, 38.0, 15.1, 41.0], unit: '%' }
-  }
-  if (chartType === 'score_distribution') {
-    return { xAxis: ['300-350', '350-400', '400-450', '450-500', '500-550', '550-600', '600-650', '650-700', '700-750'], baseline: [1.0, 2.5, 5.8, 9.6, 16.0, 22.5, 20.0, 14.0, 8.6], current: [1.5, 3.2, 7.1, 12.3, 18.0, 24.0, 18.5, 10.2, 5.2], unit: '%' }
-  }
-  return { xAxis: ['460', '490', '515', '535', '550', '562', '572', '582', '591', '600', '609', '618', '628', '640', '654', '668', '685', '705', '730', '760'], current: [0.5, 0.8, 1.0, 1.9, 3.3, 4.9, 6.2, 7.4, 7.9, 8.2, 8.4, 8.1, 7.6, 7.0, 6.2, 5.4, 4.5, 3.6, 2.8, 2.1], baseline: [0.6, 0.9, 1.5, 2.8, 4.5, 5.8, 7.2, 7.8, 8.1, 8.4, 8.0, 7.2, 6.5, 5.6, 4.8, 3.9, 3.1, 2.3, 1.6, 1.0], unit: '%' }
+  return null
 }
 
 function handleResize() {
@@ -515,9 +515,25 @@ function handleResize() {
   if (distChart) distChart.resize()
 }
 
+function syncStatDateFromDimensions() {
+  const missingRateLatest = dimensions.value?.metric_availability?.feature?.missing_rate?.latest_stat_date
+  const latestStatDate = dimensions.value?.latest_stat_date
+  const availableDates = dimensions.value?.available_stat_dates || []
+  if (missingRateLatest) {
+    statDate.value = missingRateLatest
+    return
+  }
+  if (latestStatDate) {
+    statDate.value = latestStatDate
+    return
+  }
+  statDate.value = availableDates[availableDates.length - 1] || ''
+}
+
 async function loadDimensions() {
   try {
-    dimensions.value = await getDimensionOptions()
+    dimensions.value = await getDimensionOptions(currentCountry.value)
+    syncStatDateFromDimensions()
   } catch (e) {
     console.error('loadDimensions failed', e)
   }
@@ -529,6 +545,7 @@ async function loadObjects() {
     const res = await getObjects({
       object_type: objectTypeFilter.value || undefined,
       keyword: keyword.value || undefined,
+      country: currentCountry.value,
       source: 'clickhouse',
       page_size: 100,
     })
@@ -554,6 +571,7 @@ async function loadTrend() {
       end_date: statDate.value,
       granularity: trendGranularity.value,
       metric_code: trendMetric.value,
+      country: currentCountry.value,
       source: 'clickhouse',
       aggregation_level: selectedAggregationLevel(),
       scene: sceneFilter.value,
@@ -577,6 +595,7 @@ async function loadAlerts() {
     const res = await getObjectAlerts(obj.object_type, obj.object_code, {
       end_date: statDate.value,
       granularity: '1d',
+      country: currentCountry.value,
       source: 'clickhouse',
       page_size: 20,
     })
@@ -595,6 +614,7 @@ async function selectObject(obj: MonitorObject) {
     detail.value = await getObjectDetail(obj.object_type, obj.object_code, {
       stat_date: statDate.value,
       granularity: '1d',
+      country: currentCountry.value,
       source: 'clickhouse',
       aggregation_level: selectedAggregationLevel(),
       scene: sceneFilter.value,
@@ -641,9 +661,6 @@ function reloadObjects() {
 
 function chooseInitialObject(targetType: string, targetCode: string) {
   return objects.value.find((obj) => obj.object_type === targetType && obj.object_code === targetCode)
-    || objects.value.find((obj) => obj.object_code === 'credit_score')
-    || objects.value.find((obj) => obj.object_code === 'device_risk')
-    || objects.value.find((obj) => obj.object_code.includes('score'))
     || objects.value[0]
     || null
 }
@@ -714,14 +731,16 @@ function onKeywordChange() {
   keywordTimer = setTimeout(reloadObjects, 300)
 }
 
-watch(currentCountry, () => {
+watch(currentCountry, async () => {
   selectedObject.value = null
   detail.value = null
-  loadObjects()
+  await loadDimensions()
+  await loadObjects()
 })
 
 onMounted(async () => {
   window.addEventListener('resize', handleResize)
+  await loadAvailableCountries()
   await loadDimensions()
   await loadObjects()
 })

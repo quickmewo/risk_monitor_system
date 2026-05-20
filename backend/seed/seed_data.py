@@ -300,9 +300,9 @@ ALERT_RULES = [
           "global", "rule", "ALL", "hit_rate",
           "ALL", "baseline_both_shift_abnormal", "historical_baseline", "last_7d_avg",
           0.20, 0.40, "ratio", "ALL>app_id>app_id+channel",
-          rule_status="disabled",
+          rule_status="active",
           rule_name="GLOBAL_RULE_HIT_RATE",
-          remark="[已禁用] 真实规则表暂不覆盖 rule 对象，本轮不生成 hit_rate 事件"),
+          remark="[demo] 规则命中率沿用 seed 告警链路，供对象页/预警页兼容测试使用"),
 ]
 
 

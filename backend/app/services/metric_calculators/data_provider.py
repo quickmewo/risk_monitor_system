@@ -466,30 +466,30 @@ def _validate_column(column: str | None) -> str:
 def _where_clause(request: MetricCalculationRequest) -> str:
     clauses = [f"{_date_column(request.country)} = toDate({{stat_date:String}})"]
     if request.scene and request.scene != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'scene')} = {{scene:String}}")
+        clauses.append(f"{_dimension_column(request, 'scene')} = {{scene:String}}")
     if request.os and request.os != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'os')} = {{os:String}}")
+        clauses.append(f"{_dimension_column(request, 'os')} = {{os:String}}")
     if request.customer_group and request.customer_group != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'customer_group')} = {{customer_group:String}}")
+        clauses.append(f"{_dimension_column(request, 'customer_group')} = {{customer_group:String}}")
     if request.app_id and request.app_id != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'app_id')} = {{app_id:String}}")
+        clauses.append(f"{_dimension_column(request, 'app_id')} = {{app_id:String}}")
     if request.channel and request.channel != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'channel')} = {{channel:String}}")
+        clauses.append(f"{_dimension_column(request, 'channel')} = {{channel:String}}")
     return " AND ".join(clauses)
 
 
 def _dimension_where_clause(request: MetricCalculationRequest) -> str:
     clauses = ["1 = 1"]
     if request.scene and request.scene != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'scene')} = {{scene:String}}")
+        clauses.append(f"{_dimension_column(request, 'scene')} = {{scene:String}}")
     if request.os and request.os != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'os')} = {{os:String}}")
+        clauses.append(f"{_dimension_column(request, 'os')} = {{os:String}}")
     if request.customer_group and request.customer_group != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'customer_group')} = {{customer_group:String}}")
+        clauses.append(f"{_dimension_column(request, 'customer_group')} = {{customer_group:String}}")
     if request.app_id and request.app_id != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'app_id')} = {{app_id:String}}")
+        clauses.append(f"{_dimension_column(request, 'app_id')} = {{app_id:String}}")
     if request.channel and request.channel != "ALL":
-        clauses.append(f"{_dimension_column(request.country, 'channel')} = {{channel:String}}")
+        clauses.append(f"{_dimension_column(request, 'channel')} = {{channel:String}}")
     return " AND ".join(clauses)
 
 
@@ -503,8 +503,9 @@ def _date_column(country: str | None) -> str:
     return _validate_column(get_date_column(country))
 
 
-def _dimension_column(country: str | None, logical_name: str) -> str:
-    return _validate_column(get_dimension_column(country, logical_name))
+def _dimension_column(request: MetricCalculationRequest, logical_name: str) -> str:
+    bid = (request.extra_params or {}).get("clickhouse_bid")
+    return _validate_column(get_dimension_column(request.country, logical_name, bid))
 
 
 def _dimension_params(request: MetricCalculationRequest) -> dict[str, Any]:

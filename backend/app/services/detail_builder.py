@@ -10,8 +10,8 @@ from evaluator.rule_registry import find_rule_for_result
 
 METRIC_ORDER: dict[str, list[str]] = {
     "feature": ["psi", "psi_std_4w", "missing_rate", "missing_rate_std_4w", "new_cate_ratio", "lift_deviation", "vif"],
-    "model_score": ["auc_baseline_drop", "auc", "z_score_drift", "top10_lift", "psi", "ks", "mean", "std", "skew"],
-    "rule": ["approval_rate", "hit_rate"],
+    "model_score": ["auc_baseline_drop", "auc", "z_score_drift", "lift", "psi", "ks", "mean", "std", "skew"],
+    "rule": ["approval_rate", "hit_rate", "hit_count"],
 }
 
 METRIC_LABEL: dict[str, str] = {
@@ -26,6 +26,7 @@ METRIC_LABEL: dict[str, str] = {
     "auc": "AUC",
     "z_score_drift": "Z-Score Drift",
     "top10_lift": "Lift",
+    "lift": "Lift",
     "ks": "KS",
     "mean": "均值 μ",
     "std": "标准差 σ",
@@ -252,6 +253,8 @@ def build_kpi_cards(
     rows_by_metric: dict[str, Any] = {}
     for row in metric_rows:
         code = _value(row, "metric_code")
+        if object_type == "model_score" and code == "top10_lift":
+            code = "lift"
         if code not in rows_by_metric:
             rows_by_metric[code] = row
             continue

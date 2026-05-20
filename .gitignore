@@ -13,6 +13,8 @@ dist/
 frontend/dist/
 
 # Local data and runtime artifacts
+.env
+backend/.env
 data/*.db
 data/*.sqlite
 data/*.sqlite3

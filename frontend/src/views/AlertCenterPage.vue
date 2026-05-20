@@ -229,12 +229,10 @@ import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getAlertCenter, getAlertDetail } from '../api/alerts'
 import type { AlertCenterItem, AlertCenterSummary, AlertDetailEvent, AlertDetailResponse, AlertDimensions, AlertGroupItem, KpiCard } from '../api/types'
-import { currentCountry } from '../stores/country'
-
-const SEED_DATE = '2025-05-07'
+import { currentCountry, loadAvailableCountries } from '../stores/country'
 
 const router = useRouter()
-const statDate = ref(SEED_DATE)
+const statDate = ref('')
 const mode = ref<'latest' | 'date'>('latest')
 const granularity = ref('all')
 const loading = ref(false)
@@ -385,9 +383,9 @@ const hasDistributionData = computed(() => {
 })
 const noDistributionText = computed(() => {
   const mc = detail.value?.event.metric_code
-  if (mc === 'missing_rate') return '当前未返回该对象的取值分布数据。缺失率是该特征的数据质量指标；分布图应展示该特征的缺失/非缺失占比及非缺失值分箱。'
-  if (mc === 'vif') return '该指标为多重共线性诊断指标，暂无分布对比图。'
-  return '当前焦点指标暂无分布对比数据。'
+  if (mc === 'missing_rate') return '当前未返回该对象的真实缺失率分布数据。'
+  if (mc === 'vif') return '该指标为多重共线性诊断指标，暂无真实分布对比图。'
+  return '当前焦点指标暂无真实分布对比数据。'
 })
 
 function typeCount(type: string) {
@@ -547,20 +545,6 @@ function isTestObject(item: Pick<AlertCenterItem, 'object_code'>) {
     || item.object_code.startsWith('stable_obj_')
 }
 
-function demoPriority(item: AlertCenterItem) {
-  const code = item.object_code
-  if (code === 'credit_score') return 0
-  if (code === 'rule_reject_age_gt_60' || code === 'reject_age') return 1
-  if (code === 'device_risk') return 2
-  if (code === 'score_ng_old') return 3
-  return isTestObject(item) ? 99 : 10
-}
-
-function metricPriority(item: AlertCenterItem) {
-  if (item.object_type === 'feature' && item.metric_code === 'psi') return 0
-  return 1
-}
-
 function aggregationRank(item: AlertCenterItem) {
   if (item.aggregation_level === 'ALL') return 0
   if (item.aggregation_level === 'app_id') return 1
@@ -568,28 +552,26 @@ function aggregationRank(item: AlertCenterItem) {
   return 3
 }
 
-function sortAlertItemsForDemo(rows: AlertCenterItem[]) {
+function sortAlertItems(rows: AlertCenterItem[]) {
   return [...rows].sort((a, b) => {
     const testDiff = Number(isTestObject(a)) - Number(isTestObject(b))
     if (testDiff !== 0) return testDiff
     const severityDiff = severityRank(a.level) - severityRank(b.level)
     if (severityDiff !== 0) return severityDiff
-    const metricDiff = metricPriority(a) - metricPriority(b)
-    if (metricDiff !== 0) return metricDiff
-    const priorityDiff = demoPriority(a) - demoPriority(b)
-    if (priorityDiff !== 0) return priorityDiff
+    const statDateDiff = b.stat_date.localeCompare(a.stat_date)
+    if (statDateDiff !== 0) return statDateDiff
     const objectDiff = a.object_code.localeCompare(b.object_code)
     if (objectDiff !== 0) return objectDiff
     const scopeDiff = scopeKey(a).localeCompare(scopeKey(b))
     if (scopeDiff !== 0) return scopeDiff
     const aggregationDiff = aggregationRank(a) - aggregationRank(b)
     if (aggregationDiff !== 0) return aggregationDiff
-    return a.event_id - b.event_id
+    return b.event_id - a.event_id
   })
 }
 
 function normalizeAlertItems(rows: AlertCenterItem[]) {
-  return sortAlertItemsForDemo(rows.filter((item) => !isTestObject(item)))
+  return sortAlertItems(rows.filter((item) => !isTestObject(item)))
 }
 
 function scopeKey(item: AlertCenterItem) {
@@ -843,6 +825,7 @@ async function loadCenter() {
       stat_date: mode.value === 'date' ? statDate.value : undefined,
       granularity: granularity.value,
       object_type: objectTypeFilter.value || undefined,
+      country: currentCountry.value,
       keyword: keyword.value || undefined,
       source: sourceFilter.value,
       page: 1,
@@ -912,10 +895,11 @@ watch(currentCountry, () => {
   loadCenter()
 })
 
-onMounted(() => {
+onMounted(async () => {
   const savedWidth = Number(window.localStorage.getItem(LEFT_WIDTH_STORAGE_KEY))
   if (Number.isFinite(savedWidth)) setLeftPanelWidth(savedWidth, false)
   window.addEventListener('resize', handleResize)
+  await loadAvailableCountries()
   loadCenter()
 })
 

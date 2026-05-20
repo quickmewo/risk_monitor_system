@@ -67,6 +67,7 @@ export interface ObjectAlertsParams {
   end_date?: string
   granularity?: string
   level?: string
+  country?: string
   source?: 'clickhouse' | 'seed' // seed is legacy/debug-only
   page?: number
   page_size?: number

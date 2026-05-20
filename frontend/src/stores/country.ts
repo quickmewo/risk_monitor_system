@@ -1,58 +1,74 @@
-/**
- * Minimal country context store using Vue reactivity.
- * No Pinia dependency required.
- */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { getDimensionOptions } from '../api/dimensions'
 
 const STORAGE_KEY = 'selected_country'
-
-const ALLOWED = new Set(['NG', 'ID', 'BD'])
-
-export const AVAILABLE_COUNTRIES = [
-  { code: 'NG', label: 'Nigeria' },
-  { code: 'ID', label: 'Indonesia' },
-  { code: 'BD', label: 'Bangladesh' },
-]
-
-function _read(): string {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored && ALLOWED.has(stored.trim().toUpperCase())) {
-    return stored.trim().toUpperCase()
-  }
-  return 'ID'
+const COUNTRY_LABELS: Record<string, string> = {
+  ID: 'Indonesia',
+  BD: 'Bangladesh',
+  NG: 'Nigeria',
 }
 
-function _persist(code: string): void {
+const availableCountryCodes = ref<string[]>([])
+const pendingUrlCountry = ref<string | null>(null)
+
+function normalizeCountry(code: string | null | undefined): string | null {
+  const normalized = code?.trim().toUpperCase()
+  return normalized || null
+}
+
+function readStoredCountry(): string | null {
+  return normalizeCountry(localStorage.getItem(STORAGE_KEY))
+}
+
+function persist(code: string): void {
   localStorage.setItem(STORAGE_KEY, code)
 }
 
-export const currentCountry = ref<string>(_read())
+function preferredCountry(): string | null {
+  return pendingUrlCountry.value || readStoredCountry()
+}
+
+function fallbackCountry(): string {
+  return availableCountryCodes.value[0] || 'ID'
+}
+
+export const currentCountry = ref<string>('ID')
+
+export const AVAILABLE_COUNTRIES = computed(() =>
+  availableCountryCodes.value.map((code) => ({
+    code,
+    label: COUNTRY_LABELS[code] || code,
+  })),
+)
 
 export function setCountry(code: string): void {
-  const c = code.trim().toUpperCase()
-  currentCountry.value = ALLOWED.has(c) ? c : 'ID'
-  _persist(currentCountry.value)
+  const normalized = normalizeCountry(code)
+  const next = normalized && availableCountryCodes.value.includes(normalized)
+    ? normalized
+    : fallbackCountry()
+  currentCountry.value = next
+  persist(next)
 }
 
 export function getCountry(): string {
   return currentCountry.value
 }
 
-/**
- * Read country from URL query param on startup.
- * Priority: URL ?country=  →  localStorage  →  default NG
- * Invalid URL value → silently ignored (keeps current value).
- * Must be called after router is ready (use in App.vue setup).
- */
 export function initCountryFromUrl(): void {
   const params = new URLSearchParams(window.location.search)
-  const urlCountry = params.get('country')
-  if (urlCountry) {
-    const normalized = urlCountry.trim().toUpperCase()
-    if (ALLOWED.has(normalized)) {
-      currentCountry.value = normalized
-      _persist(normalized)
-    }
-    // invalid URL country → ignore, keep whatever was in currentCountry / localStorage
+  pendingUrlCountry.value = normalizeCountry(params.get('country'))
+}
+
+export async function loadAvailableCountries(): Promise<void> {
+  const dimensionOptions = await getDimensionOptions(preferredCountry() || undefined)
+  const countries = Array.from(new Set((dimensionOptions.country || []).map((code) => code.trim().toUpperCase()).filter(Boolean)))
+  availableCountryCodes.value = countries.length ? countries : ['ID']
+  const preferred = preferredCountry()
+  if (preferred && availableCountryCodes.value.includes(preferred)) {
+    currentCountry.value = preferred
+    persist(preferred)
+    return
   }
+  currentCountry.value = fallbackCountry()
+  persist(currentCountry.value)
 }

@@ -35,6 +35,20 @@ class ClickHouseSettings:
         return f"{scheme}://{self.host}:{self.port}/"
 
 
+@dataclass(frozen=True)
+class MetadataMySQLSettings:
+    host: str
+    port: int
+    database: str
+    user: str
+    password: str
+    timeout_seconds: int
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.host and self.database and self.user)
+
+
 def get_clickhouse_settings() -> ClickHouseSettings:
     return ClickHouseSettings(
         host=os.getenv("CLICKHOUSE_HOST", "127.0.0.1"),
@@ -44,4 +58,15 @@ def get_clickhouse_settings() -> ClickHouseSettings:
         password=os.getenv("CLICKHOUSE_PASSWORD", ""),
         secure=_bool_env("CLICKHOUSE_SECURE", False),
         timeout_seconds=_int_env("CLICKHOUSE_TIMEOUT_SECONDS", 5),
+    )
+
+
+def get_metadata_mysql_settings() -> MetadataMySQLSettings:
+    return MetadataMySQLSettings(
+        host=os.getenv("METADATA_MYSQL_HOST", ""),
+        port=_int_env("METADATA_MYSQL_PORT", 3306),
+        database=os.getenv("METADATA_MYSQL_DATABASE", ""),
+        user=os.getenv("METADATA_MYSQL_USER", ""),
+        password=os.getenv("METADATA_MYSQL_PASSWORD", ""),
+        timeout_seconds=_int_env("METADATA_MYSQL_TIMEOUT_SECONDS", 5),
     )

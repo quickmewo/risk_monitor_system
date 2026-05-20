@@ -11,7 +11,14 @@ from app.database import get_db, AsyncSessionLocal
 from app.models import MonitorObject, MetricResult, AlertEvent
 from app.routers.common import ok, err
 from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
-from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
+from app.services.clickhouse_mapping import (
+    UnsupportedClickHouseCountry,
+    get_date_column,
+    get_dimension_column,
+    list_supported_clickhouse_countries,
+    resolve_clickhouse_table,
+)
+from app.services.clickhouse_realtime_metrics import get_clickhouse_date_coverage, list_clickhouse_objects
 
 router = APIRouter(tags=["misc"])
 
@@ -40,19 +47,21 @@ def _normalize_country(country: Optional[str]) -> Optional[str]:
 @router.get("/dimensions/options")
 async def dimension_options(
     country: Optional[str] = None,
-    source: str = "clickhouse",
+    source: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     try:
         c = _normalize_country(country)
-        source = (source or "clickhouse").strip().lower()
+        supported_countries = list_supported_clickhouse_countries()
+        default_country = c or (supported_countries[0] if supported_countries else "ID")
+        source = (source or ("clickhouse" if list_clickhouse_objects(country=default_country, object_type="feature") else "seed")).strip().lower()
         if source == "legacy":
             return err(LEGACY_SOURCE_DEPRECATED_MESSAGE, code=400)
         if source not in {"clickhouse", "seed"}:
             return err("source must be one of: clickhouse, seed", code=400)
 
         if source == "clickhouse":
-            c = c or "ID"
+            c = default_country
             try:
                 mapping = resolve_clickhouse_table(c)
             except UnsupportedClickHouseCountry as exc:
@@ -61,36 +70,41 @@ async def dimension_options(
             client = ClickHouseClient()
             sql = f"""
                 SELECT
-                    arraySort(groupArrayDistinct(scene)) AS scene,
-                    arraySort(groupArrayDistinct(os)) AS os,
-                    arraySort(groupArrayDistinct(segment)) AS customer_group,
-                    arraySort(groupArrayDistinct(app_id)) AS app_id,
-                    arraySort(groupArrayDistinct(channel)) AS channel,
-                    arraySort(groupArrayDistinct(toString(ds))) AS stat_date
+                    arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'scene', mapping.bid)})) AS scene,
+                    arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'os', mapping.bid)})) AS os,
+                    arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'customer_group', mapping.bid)})) AS customer_group,
+                    arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'app_id', mapping.bid)})) AS app_id,
+                    arraySort(groupArrayDistinct({get_dimension_column(mapping.country, 'channel', mapping.bid)})) AS channel,
+                    arraySort(groupArrayDistinct(toString({get_date_column(mapping.country)}))) AS stat_date
                 FROM {mapping.full_table}
                 FORMAT JSON
             """
             try:
                 payload = await client.execute(sql)
+                coverage = await get_clickhouse_date_coverage(country=mapping.country, client=client)
             except ClickHouseQueryError as exc:
                 return err("ClickHouse dimension options failed", {"country": c, "error": str(exc)})
             row = (payload.get("data") or [{}])[0]
+            feature_objects = list_clickhouse_objects(country=mapping.country, object_type="feature")
             return ok({
-                "country": [mapping.country],
+                "country": supported_countries or [mapping.country],
                 "scene": row.get("scene") or [],
                 "os": row.get("os") or [],
                 "customer_group": row.get("customer_group") or [],
                 "app_id": row.get("app_id") or [],
                 "channel": row.get("channel") or [],
-                "granularity": ["1d"],
-                "object_type": ["feature", "model_score", "rule"],
+                "granularity": ["1d", "1w"],
+                "object_type": ["feature"],
                 "metric_code_by_type": {
                     "feature": ["missing_rate", "psi", "psi_std_4w", "missing_rate_std_4w", "new_cate_ratio", "lift_deviation", "vif"],
-                    "model_score": ["mean", "std", "skew", "auc", "top10_lift", "auc_baseline_drop", "z_score_drift", "psi", "ks"],
-                    "rule": ["approval_rate", "hit_rate"],
                 },
                 "stat_date": row.get("stat_date") or [],
+                "feature_count": len(feature_objects),
                 "source": "clickhouse",
+                "latest_stat_date": coverage.get("latest_stat_date"),
+                "available_stat_dates": coverage.get("available_stat_dates") or [],
+                "table_date_range": coverage.get("table_date_range") or {"min_ds": None, "max_ds": None},
+                "metric_availability": coverage.get("metric_availability") or {},
             })
 
         # LEGACY: source=seed remains available only for explicit debug/demo

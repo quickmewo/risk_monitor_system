@@ -49,7 +49,7 @@ async def alerts_center(
     country: Optional[str] = None,
     level: Optional[str] = None,
     keyword: Optional[str] = None,
-    source: str = "clickhouse",
+    source: str = "all",
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),

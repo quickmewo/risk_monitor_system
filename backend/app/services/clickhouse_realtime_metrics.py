@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from itertools import product
 from typing import Any
 
@@ -10,6 +11,7 @@ from app.schemas.metric_result_dto import MetricResultDTO
 from app.services.clickhouse_client import ClickHouseClient
 from app.services.clickhouse_mapping import (
     ClickHouseTableMapping,
+    UnsupportedClickHouseLogicalField,
     get_date_column,
     get_dimension_column,
     get_feature_column,
@@ -17,9 +19,11 @@ from app.services.clickhouse_mapping import (
     get_rule_column,
     resolve_clickhouse_table,
 )
+from app.services.metadata_catalog import MetadataCatalog, MetadataCatalogUnavailableError
+from app.services.metric_calculators.base import CalculationStatus
 from app.services.metric_calculators.base import MetricCalculationRequest
 from app.services.metric_calculators.baseline_resolver import BaselineResolver
-from app.services.metric_calculators.data_provider import ClickHouseDataProvider
+from app.services.metric_calculators.data_provider import ClickHouseDataProvider, DataUnavailableError, UnsafeClickHouseIdentifier
 from app.services.metric_calculators.registry import build_default_registry
 
 
@@ -62,6 +66,11 @@ SUPPORTED_OBJECTS = [
     },
 ]
 
+FEATURE_METRIC_CODES_BY_GRANULARITY = {
+    "1d": ["missing_rate"],
+    "1w": ["psi", "missing_rate_std_4w", "psi_std_4w"],
+}
+
 
 @dataclass(frozen=True)
 class RealtimeMetricIssue:
@@ -95,9 +104,11 @@ def list_clickhouse_objects(
     keyword: str | None = None,
 ) -> list[dict]:
     normalized_country = (country or "ID").strip().upper()
-    if normalized_country != "ID":
-        return []
-    rows = [dict(item) for item in SUPPORTED_OBJECTS]
+    rows = _metadata_feature_objects(normalized_country)
+    if not rows:
+        rows = [dict(item) for item in SUPPORTED_OBJECTS if item["country"] == normalized_country]
+        if not rows and normalized_country == "ID":
+            rows = [dict(item) for item in SUPPORTED_OBJECTS]
     if object_type:
         rows = [item for item in rows if item["object_type"] == object_type]
     if keyword:
@@ -115,6 +126,65 @@ def get_clickhouse_object(object_type: str, object_code: str, country: str | Non
         if item["object_code"] == object_code:
             return item
     return None
+
+
+async def get_clickhouse_date_coverage(
+    *,
+    country: str | None = "ID",
+    lookback_days: int = 60,
+    client: ClickHouseClient | None = None,
+) -> dict[str, Any]:
+    mapping = resolve_clickhouse_table(country)
+    client = client or ClickHouseClient()
+    date_column = get_date_column(mapping.country)
+    feature_objects = list_clickhouse_objects(country=mapping.country, object_type="feature")
+    missing_rate_feature = feature_objects[0]["object_code"] if feature_objects else None
+    missing_rate_expr = (
+        f"countIf({get_feature_column(mapping.country, missing_rate_feature)} IS NOT NULL)"
+        if missing_rate_feature
+        else "0"
+    )
+    payload = await client.execute(
+        f"""
+            SELECT
+                toString(toDate({date_column})) AS stat_date,
+                count() AS total_rows,
+                {missing_rate_expr} AS missing_rate_ready_rows
+            FROM {mapping.full_table}
+            GROUP BY toDate({date_column})
+            ORDER BY toDate({date_column}) DESC
+            LIMIT {int(lookback_days)}
+            FORMAT JSON
+        """
+    )
+    rows = payload.get("data") or []
+    ordered_rows = list(reversed(rows))
+    available_stat_dates = [str(row.get("stat_date")) for row in ordered_rows if row.get("stat_date")]
+    missing_rate_dates = [
+        str(row.get("stat_date"))
+        for row in ordered_rows
+        if row.get("stat_date") and int(row.get("missing_rate_ready_rows") or 0) > 0
+    ]
+    latest_stat_date = available_stat_dates[-1] if available_stat_dates else None
+    latest_missing_rate_stat_date = missing_rate_dates[-1] if missing_rate_dates else latest_stat_date
+    return {
+        "country": mapping.country,
+        "table": mapping.as_dict(),
+        "table_date_range": {
+            "min_ds": available_stat_dates[0] if available_stat_dates else None,
+            "max_ds": latest_stat_date,
+        },
+        "available_stat_dates": available_stat_dates,
+        "latest_stat_date": latest_stat_date,
+        "metric_availability": {
+            "feature": {
+                "missing_rate": {
+                    "available_stat_dates": missing_rate_dates,
+                    "latest_stat_date": latest_missing_rate_stat_date,
+                }
+            }
+        },
+    }
 
 
 async def build_clickhouse_metric_rows(
@@ -137,11 +207,12 @@ async def build_clickhouse_metric_rows(
     mapping = resolve_clickhouse_table(country)
     client = client or ClickHouseClient()
     rows: list[MetricResultDTO] = []
-    if object_type == "feature" and object_code == "credit_score":
+    if object_type == "feature":
         rows.extend(
-            await _feature_credit_score_rows(
+            await _feature_metric_rows(
                 client=client,
                 mapping=mapping,
+                object_code=object_code,
                 stat_date=stat_date,
                 granularity=granularity,
                 scene=scene,
@@ -371,9 +442,9 @@ async def _distinct_dimension_values(
     dimension: str,
 ) -> list[str]:
     column = {
-        "scene": get_dimension_column(mapping.country, "scene"),
-        "os": get_dimension_column(mapping.country, "os"),
-        "customer_group": get_dimension_column(mapping.country, "customer_group"),
+        "scene": get_dimension_column(mapping.country, "scene", mapping.bid),
+        "os": get_dimension_column(mapping.country, "os", mapping.bid),
+        "customer_group": get_dimension_column(mapping.country, "customer_group", mapping.bid),
     }[dimension]
     payload = await client.execute(
         f"""
@@ -419,10 +490,10 @@ async def _distinct_app_ids(
 ) -> list[str]:
     payload = await client.execute(
         f"""
-            SELECT DISTINCT {get_dimension_column(mapping.country, 'app_id')} AS app_id
+            SELECT DISTINCT {get_dimension_column(mapping.country, 'app_id', mapping.bid)} AS app_id
             FROM {mapping.full_table}
             WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
-              AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
+              AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL", mapping.bid)}
               AND app_id IS NOT NULL
               AND app_id != ''
             ORDER BY app_id
@@ -442,14 +513,14 @@ async def _distinct_app_channel_pairs(
 ) -> list[dict[str, str]]:
     payload = await client.execute(
         f"""
-            SELECT DISTINCT {get_dimension_column(mapping.country, 'app_id')} AS app_id, {get_dimension_column(mapping.country, 'channel')} AS channel
+            SELECT DISTINCT {get_dimension_column(mapping.country, 'app_id', mapping.bid)} AS app_id, {get_dimension_column(mapping.country, 'channel', mapping.bid)} AS channel
             FROM {mapping.full_table}
             WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
-              AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL")}
-              AND {get_dimension_column(mapping.country, 'app_id')} IS NOT NULL
-              AND {get_dimension_column(mapping.country, 'app_id')} != ''
-              AND {get_dimension_column(mapping.country, 'channel')} IS NOT NULL
-              AND {get_dimension_column(mapping.country, 'channel')} != ''
+              AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL", mapping.bid)}
+              AND {get_dimension_column(mapping.country, 'app_id', mapping.bid)} IS NOT NULL
+              AND {get_dimension_column(mapping.country, 'app_id', mapping.bid)} != ''
+              AND {get_dimension_column(mapping.country, 'channel', mapping.bid)} IS NOT NULL
+              AND {get_dimension_column(mapping.country, 'channel', mapping.bid)} != ''
             ORDER BY app_id, channel
             FORMAT JSON
         """,
@@ -515,10 +586,11 @@ async def build_clickhouse_trend(
     ]
 
 
-async def _feature_credit_score_rows(
+async def _feature_metric_rows(
     *,
     client: ClickHouseClient,
     mapping: ClickHouseTableMapping,
+    object_code: str,
     stat_date: str,
     granularity: str,
     scene: str,
@@ -528,14 +600,16 @@ async def _feature_credit_score_rows(
     channel: str,
     aggregation_level: str,
 ) -> list[MetricResultDTO]:
-    if granularity == "1w":
-        return [
-            await _framework_metric(
+    rows: list[MetricResultDTO] = []
+    source_column = get_feature_column(mapping.country, object_code)
+    for metric_code in FEATURE_METRIC_CODES_BY_GRANULARITY.get(granularity, []):
+        rows.append(
+            await _framework_metric_safe(
                 client=client,
                 mapping=mapping,
                 object_type="feature",
-                object_code="credit_score",
-                metric_code="psi",
+                object_code=object_code,
+                metric_code=metric_code,
                 stat_date=stat_date,
                 granularity=granularity,
                 scene=scene,
@@ -544,65 +618,7 @@ async def _feature_credit_score_rows(
                 app_id=app_id,
                 channel=channel,
                 aggregation_level=aggregation_level,
-                source_column=get_feature_column(mapping.country, "credit_score"),
-            )
-        ]
-
-    missing_rate_row = await _framework_metric(
-        client=client,
-        mapping=mapping,
-        object_type="feature",
-        object_code="credit_score",
-        metric_code="missing_rate",
-        stat_date=stat_date,
-        granularity=granularity,
-        scene=scene,
-        os=os,
-        customer_group=customer_group,
-        app_id=app_id,
-        channel=channel,
-        aggregation_level=aggregation_level,
-        source_column=get_feature_column(mapping.country, "credit_score"),
-    )
-    total_count = int(missing_rate_row.sample_count or 0)
-    rows = [missing_rate_row]
-    psi = await _credit_score_psi(
-        client=client,
-        mapping=mapping,
-        stat_date=stat_date,
-        scene=scene,
-        os=os,
-        customer_group=customer_group,
-        app_id=app_id,
-        channel=channel,
-    )
-    if psi:
-        rows.append(
-            _dto(
-                mapping=mapping,
-                object_type="feature",
-                object_code="credit_score",
-                metric_code="psi",
-                stat_date=stat_date,
-                current_value=psi["psi"],
-                sample_count=total_count,
-                baseline_code="previous_days_fixed_bins",
-                scene=scene,
-                os=os,
-                customer_group=customer_group,
-                app_id=app_id,
-                channel=channel,
-                aggregation_level=aggregation_level,
-                extra={
-                    "calculation_status": "ok",
-                    "calculation_mode": "clickhouse_realtime",
-                    "baseline_window": psi["baseline_window"],
-                    "current_window": stat_date,
-                    "distribution": psi["distribution"],
-                    "calculation_method": "fixed credit_score bins PSI including missing bin",
-                    "is_display_only": False,
-                    "should_generate_alert": True,
-                },
+                source_column=source_column,
             )
         )
     return rows
@@ -707,7 +723,7 @@ async def _credit_score_psi(
                     {_credit_score_bin_expr(mapping.country)} AS bin,
                     count() AS cnt
                 FROM {mapping.full_table}
-                WHERE {_where_clause(mapping.country, scene, os, customer_group, app_id, channel)}
+                WHERE {_where_clause(mapping.country, scene, os, customer_group, app_id, channel, mapping.bid)}
                 GROUP BY bin
             ),
             baseline AS (
@@ -716,7 +732,7 @@ async def _credit_score_psi(
                     count() AS cnt
                 FROM {mapping.full_table}
                 WHERE {get_date_column(mapping.country)} < toDate({{stat_date:String}})
-                  AND {_dimension_where_clause(mapping.country, scene, os, customer_group, app_id, channel)}
+                  AND {_dimension_where_clause(mapping.country, scene, os, customer_group, app_id, channel, mapping.bid)}
                 GROUP BY bin
             ),
             totals AS (
@@ -841,7 +857,10 @@ async def _framework_metric(
         channel=channel,
         aggregation_level=aggregation_level,
         baseline_type=spec.baseline_type,
-        extra_params=extra_params or {},
+        extra_params={
+            **(extra_params or {}),
+            "clickhouse_bid": mapping.bid,
+        },
     )
     provider = ClickHouseDataProvider(client=client, mapping=mapping)
     metric = await registry.get_calculator(object_type, metric_code).calculate(
@@ -859,7 +878,57 @@ async def _framework_metric(
     return metric
 
 
-def _where_clause(country: str, scene: str, os: str, customer_group: str, app_id: str, channel: str) -> str:
+async def _framework_metric_safe(
+    **kwargs,
+) -> MetricResultDTO:
+    try:
+        return await _framework_metric(**kwargs)
+    except (UnsupportedClickHouseLogicalField, DataUnavailableError, UnsafeClickHouseIdentifier) as exc:
+        return _unavailable_metric_dto(
+            mapping=kwargs["mapping"],
+            object_type=kwargs["object_type"],
+            object_code=kwargs["object_code"],
+            metric_code=kwargs["metric_code"],
+            stat_date=kwargs["stat_date"],
+            granularity=kwargs.get("granularity", "1d"),
+            scene=kwargs["scene"],
+            os=kwargs["os"],
+            customer_group=kwargs["customer_group"],
+            app_id=kwargs["app_id"],
+            channel=kwargs["channel"],
+            aggregation_level=kwargs["aggregation_level"],
+            status=CalculationStatus.UNAVAILABLE.value,
+            reason=str(exc),
+            source_column=kwargs.get("source_column"),
+        )
+    except Exception as exc:
+        message = str(exc)
+        if (
+            "Unknown expression identifier" not in message
+            and "Unknown expression or function identifier" not in message
+            and "UNKNOWN_IDENTIFIER" not in message
+        ):
+            raise
+        return _unavailable_metric_dto(
+            mapping=kwargs["mapping"],
+            object_type=kwargs["object_type"],
+            object_code=kwargs["object_code"],
+            metric_code=kwargs["metric_code"],
+            stat_date=kwargs["stat_date"],
+            granularity=kwargs.get("granularity", "1d"),
+            scene=kwargs["scene"],
+            os=kwargs["os"],
+            customer_group=kwargs["customer_group"],
+            app_id=kwargs["app_id"],
+            channel=kwargs["channel"],
+            aggregation_level=kwargs["aggregation_level"],
+            status=CalculationStatus.UNAVAILABLE.value,
+            reason=message,
+            source_column=kwargs.get("source_column"),
+        )
+
+
+def _where_clause(country: str, scene: str, os: str, customer_group: str, app_id: str, channel: str, bid: str | None = None) -> str:
     return f"{get_date_column(country)} = toDate({{stat_date:String}}) AND " + _dimension_where_clause(
         country,
         scene,
@@ -867,21 +936,22 @@ def _where_clause(country: str, scene: str, os: str, customer_group: str, app_id
         customer_group,
         app_id,
         channel,
+        bid,
     )
 
 
-def _dimension_where_clause(country: str, scene: str, os: str, customer_group: str, app_id: str, channel: str) -> str:
+def _dimension_where_clause(country: str, scene: str, os: str, customer_group: str, app_id: str, channel: str, bid: str | None = None) -> str:
     clauses = ["1 = 1"]
     if scene != "ALL":
-        clauses.append(f"{get_dimension_column(country, 'scene')} = {{scene:String}}")
+        clauses.append(f"{get_dimension_column(country, 'scene', bid)} = {{scene:String}}")
     if os != "ALL":
-        clauses.append(f"{get_dimension_column(country, 'os')} = {{os:String}}")
+        clauses.append(f"{get_dimension_column(country, 'os', bid)} = {{os:String}}")
     if customer_group != "ALL":
-        clauses.append(f"{get_dimension_column(country, 'customer_group')} = {{customer_group:String}}")
+        clauses.append(f"{get_dimension_column(country, 'customer_group', bid)} = {{customer_group:String}}")
     if app_id != "ALL":
-        clauses.append(f"{get_dimension_column(country, 'app_id')} = {{app_id:String}}")
+        clauses.append(f"{get_dimension_column(country, 'app_id', bid)} = {{app_id:String}}")
     if channel != "ALL":
-        clauses.append(f"{get_dimension_column(country, 'channel')} = {{channel:String}}")
+        clauses.append(f"{get_dimension_column(country, 'channel', bid)} = {{channel:String}}")
     return " AND ".join(clauses)
 
 
@@ -915,7 +985,7 @@ def _credit_score_bin_expr(country: str) -> str:
 
 
 def _trend_metric_expr(country: str, object_type: str, object_code: str, metric_code: str) -> str | None:
-    if object_type == "feature" and object_code == "credit_score" and metric_code == "missing_rate":
+    if object_type == "feature" and metric_code == "missing_rate":
         feature_column = get_feature_column(country, object_code)
         return f"countIf(isNull({feature_column})) / nullIf(count(), 0)"
     if object_type == "model_score" and object_code == "risk_score_model":
@@ -936,13 +1006,11 @@ def _trend_metric_expr(country: str, object_type: str, object_code: str, metric_
 
 
 def _known_unavailable_metrics(object_type: str, object_code: str) -> list[RealtimeMetricIssue]:
-    if object_type == "feature" and object_code == "credit_score":
+    if object_type == "feature":
         return [
-            RealtimeMetricIssue(object_type, object_code, "psi_std_4w", "last_4_week_metric_std", False, ["CH mock 数据不足 4 个完整自然周"]),
-            RealtimeMetricIssue(object_type, object_code, "missing_rate_std_4w", "last_4_week_metric_std", False, ["CH mock 数据不足 4 个完整自然周"]),
-            RealtimeMetricIssue(object_type, object_code, "new_cate_ratio", "historical_category_set", False, ["credit_score 是数值型，缺少类别集合口径"]),
-            RealtimeMetricIssue(object_type, object_code, "lift_deviation", "category_lift_baseline", False, ["CH mock 缺少 label / 坏样本字段"]),
-            RealtimeMetricIssue(object_type, object_code, "vif", None, True, ["VIF 生产口径尚未实现"]),
+            RealtimeMetricIssue(object_type, object_code, "new_cate_ratio", "historical_category_set", False, ["feature-first real CH phase does not include category baseline yet"]),
+            RealtimeMetricIssue(object_type, object_code, "lift_deviation", "category_lift_baseline", False, ["feature-first real CH phase does not include label-based lift yet"]),
+            RealtimeMetricIssue(object_type, object_code, "vif", None, True, ["VIF production path is not implemented"]),
         ]
     if object_type == "model_score" and object_code == "risk_score_model":
         return [
@@ -954,6 +1022,92 @@ def _known_unavailable_metrics(object_type: str, object_code: str) -> list[Realt
     return []
 
 
+def _metadata_feature_objects(country: str) -> list[dict[str, Any]]:
+    catalog = MetadataCatalog()
+    if not catalog.is_enabled():
+        return []
+    try:
+        return catalog.list_feature_objects(country)
+    except MetadataCatalogUnavailableError:
+        return []
+
+
+def _unavailable_metric_dto(
+    *,
+    mapping: ClickHouseTableMapping,
+    object_type: str,
+    object_code: str,
+    metric_code: str,
+    stat_date: str,
+    granularity: str,
+    scene: str,
+    os: str,
+    customer_group: str,
+    app_id: str,
+    channel: str,
+    aggregation_level: str,
+    status: str,
+    reason: str,
+    source_column: str | None,
+) -> MetricResultDTO:
+    return MetricResultDTO(
+        object_type=object_type,
+        object_code=object_code,
+        metric_code=metric_code,
+        stat_date=stat_date,
+        granularity=granularity,
+        country=mapping.country,
+        scene=scene,
+        os=os,
+        customer_group=customer_group,
+        app_id=app_id,
+        channel=channel,
+        aggregation_level=aggregation_level,
+        current_value=None,
+        baseline_value=None,
+        delta_value=None,
+        delta_ratio=None,
+        baseline_code=None,
+        sample_count=None,
+        extra_json={
+            "source": "clickhouse",
+            "source_table": mapping.full_table,
+            "source_column": source_column,
+            "calculation_mode": "metric_calculator_framework",
+            "calculation_status": status,
+            "unavailable_reason": reason,
+            "is_alert_metric": True,
+            "is_display_only": False,
+            "should_generate_alert": False,
+        },
+    )
+
+
 def normalize_stat_date(stat_date: str | None) -> str:
-    value = stat_date or "2026-05-07"
-    return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+    if stat_date:
+        return datetime.strptime(stat_date, "%Y-%m-%d").strftime("%Y-%m-%d")
+    coverage = _default_clickhouse_date_coverage()
+    return coverage.get("latest_missing_rate_stat_date") or coverage.get("latest_stat_date") or "2026-05-07"
+
+
+@lru_cache(maxsize=8)
+def _default_clickhouse_date_coverage() -> dict[str, str | None]:
+    client = ClickHouseClient()
+    mapping = resolve_clickhouse_table("ID")
+    date_column = get_date_column(mapping.country)
+    payload = client._execute_sync(
+        f"""
+        SELECT
+            max(toDate({date_column})) AS latest_stat_date,
+            maxIf(toDate({date_column}), {get_feature_column(mapping.country, 'credit_score')} IS NOT NULL) AS latest_missing_rate_stat_date
+        FROM {mapping.full_table}
+        FORMAT JSON
+        """
+    )
+    row = (payload.get("data") or [{}])[0]
+    latest_stat_date = row.get("latest_stat_date")
+    latest_missing_rate_stat_date = row.get("latest_missing_rate_stat_date")
+    return {
+        "latest_stat_date": str(latest_stat_date) if latest_stat_date else None,
+        "latest_missing_rate_stat_date": str(latest_missing_rate_stat_date) if latest_missing_rate_stat_date else None,
+    }
