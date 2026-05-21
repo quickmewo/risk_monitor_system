@@ -281,6 +281,10 @@ export interface ObjectDetailResponse {
   latest_alerts: LatestAlert[]
   distribution?: DistributionPayload | null
   chart_type?: string | null
+  requested_stat_date?: string
+  effective_stat_date?: string
+  query_unavailable_reason?: string | null
+  query_available_dates_1d?: string[]
 }
 
 export interface TrendPoint {
@@ -392,6 +396,9 @@ export interface DimensionOptions {
   source?: string
   latest_stat_date?: string | null
   available_stat_dates?: string[]
+  query_available_dates_1d?: string[]
+  query_latest_date_1d?: string | null
+  coverage_basis?: string | null
   table_date_range?: { min_ds: string | null; max_ds: string | null }
   metric_availability?: {
     feature?: {

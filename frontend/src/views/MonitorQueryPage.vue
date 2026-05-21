@@ -54,9 +54,10 @@
       </div>
       <div class="filter-group q-date-group">
         <span class="filter-label">日期</span>
+        <span class="date-display-label">当前选择：{{ displayedStatDate }}</span>
         <label class="cal-trigger" style="min-width:230px">
           <span>📅</span>
-          <input v-model="statDate" type="date" class="date-input" @change="refreshSelectedDetail" />
+          <input v-model="statDate" :min="dateInputMin" :max="dateInputMax" type="date" class="date-input" @change="handleStatDateChange" />
           <span class="mode-badge single">单日</span>
         </label>
       </div>
@@ -124,6 +125,7 @@
               <span class="badge b-gray">{{ objectTypeLabel(detail.object.object_type) }}</span>
             </div>
 
+            <div v-if="dateNotice" class="q-empty">{{ dateNotice }}</div>
             <div class="context-bar">
               <span class="context-label">当前查询维度</span>
               <span class="context-pill">{{ sceneFilter === 'ALL' ? 'ALL 场景' : sceneFilter }}</span>
@@ -247,6 +249,7 @@ const trendGranularity = ref('1d')
 const trendData = ref<ObjectTrendResponse | null>(null)
 const alertHistory = ref<ObjectAlertItem[]>([])
 const objectStatus = ref<Record<string, string>>({})
+const dateNotice = ref('')
 const metricsOpen = ref(false)
 const historyOpen = ref(true)
 const trendOpen = ref(true)
@@ -263,6 +266,7 @@ const baselineText = computed(() => {
   if (baselineMode.value === 'custom') return '配置基线：自定义'
   return '配置基线：近30天'
 })
+const displayedStatDate = computed(() => statDate.value || todayDate())
 
 const filteredObjects = computed(() => {
   if (quickStatus.value === 'all') return objects.value
@@ -284,30 +288,19 @@ interface SelectOption {
 }
 
 const trendMetricOptions = computed<SelectOption[]>(() => {
-  const type = detail.value?.object.object_type
-  if (type === 'model_score') return [
-    { value: 'auc_baseline_drop', label: 'AUC较基准' },
-    { value: 'auc', label: 'AUC' },
-    { value: 'z_score_drift', label: 'Z-Score Drift' },
-    { value: 'top10_lift', label: 'Lift' },
-    { value: 'psi', label: 'PSI' },
-    { value: 'ks', label: 'KS' },
+  const objectType = detail.value?.object.object_type
+  const objectCode = detail.value?.object.object_code
+  if (objectType === 'model_score') return [
     { value: 'mean', label: '均值 μ' },
     { value: 'std', label: '标准差 σ' },
     { value: 'skew', label: 'Skew' },
   ]
-  if (type === 'rule') return [
-    { value: 'hit_rate', label: '命中率' },
-    { value: 'hit_count', label: '命中笔数' },
-  ]
+  if (objectType === 'rule') {
+    if (objectCode === 'approve') return [{ value: 'approval_rate', label: '通过率' }]
+    return [{ value: 'hit_rate', label: '命中率' }]
+  }
   return [
-    { value: 'psi', label: 'PSI' },
-    { value: 'psi_std_4w', label: 'PSI波动率' },
     { value: 'missing_rate', label: '缺失率' },
-    { value: 'missing_rate_std_4w', label: '缺失率波动率' },
-    { value: 'new_cate_ratio', label: '新类别监控' },
-    { value: 'lift_deviation', label: '风险对比' },
-    { value: 'vif', label: 'VIF' },
   ]
 })
 const visibleHistoryDimension = computed(() => {
@@ -433,9 +426,14 @@ function getTrendWindow(endDate: string, granularity: string): string {
   return subtractDays(endDate, 30)
 }
 
-function defaultTrendMetric(type: string) {
+function todayDate() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+function defaultTrendMetric(type: string, objectCode?: string) {
   if (type === 'model_score') return 'mean'
-  if (type === 'rule') return 'hit_rate'
+  if (type === 'rule') return objectCode === 'approve' ? 'approval_rate' : 'hit_rate'
   return 'missing_rate'
 }
 
@@ -515,24 +513,39 @@ function handleResize() {
   if (distChart) distChart.resize()
 }
 
+const allowedQueryDates = computed(() => dimensions.value?.query_available_dates_1d || [])
+const dateInputMin = computed(() => allowedQueryDates.value[0] || dimensions.value?.table_date_range?.min_ds || undefined)
+const dateInputMax = computed(() => allowedQueryDates.value[allowedQueryDates.value.length - 1] || dimensions.value?.table_date_range?.max_ds || undefined)
+
+function nearestAllowedDate(date: string): string {
+  const dates = allowedQueryDates.value
+  if (!dates.length) return date
+  if (dates.includes(date)) return date
+  const earlier = [...dates].filter((value) => value <= date)
+  if (earlier.length) return earlier[earlier.length - 1]
+  return dates[0]
+}
+
 function syncStatDateFromDimensions() {
-  const missingRateLatest = dimensions.value?.metric_availability?.feature?.missing_rate?.latest_stat_date
-  const latestStatDate = dimensions.value?.latest_stat_date
-  const availableDates = dimensions.value?.available_stat_dates || []
-  if (missingRateLatest) {
-    statDate.value = missingRateLatest
+  const today = todayDate()
+  const availableDates = allowedQueryDates.value.length ? allowedQueryDates.value : (dimensions.value?.available_stat_dates || [])
+  if (availableDates.includes(today)) {
+    statDate.value = today
     return
   }
-  if (latestStatDate) {
-    statDate.value = latestStatDate
+  if (dateInputMax.value) {
+    statDate.value = dateInputMax.value
     return
   }
-  statDate.value = availableDates[availableDates.length - 1] || ''
+  statDate.value = today
 }
 
 async function loadDimensions() {
   try {
     dimensions.value = await getDimensionOptions(currentCountry.value)
+    dateNotice.value = dimensions.value?.coverage_basis === 'feature_missing_rate'
+      ? '当前日期仅开放有真实日级查询数据的日期。'
+      : ''
     syncStatDateFromDimensions()
   } catch (e) {
     console.error('loadDimensions failed', e)
@@ -623,7 +636,11 @@ async function selectObject(obj: MonitorObject) {
       app_id: appFilter.value,
       channel: channelFilter.value,
     })
-    trendMetric.value = defaultTrendMetric(detail.value.object.object_type)
+    if (detail.value.effective_stat_date && detail.value.effective_stat_date !== statDate.value) {
+      statDate.value = detail.value.effective_stat_date
+    }
+    dateNotice.value = detail.value.query_unavailable_reason || dateNotice.value
+    trendMetric.value = defaultTrendMetric(detail.value.object.object_type, detail.value.object.object_code)
     objectStatus.value = { ...objectStatus.value, [objectKey(obj)]: detail.value.latest_status }
     await Promise.all([loadTrend(), loadAlerts()])
     detailLoading.value = false
@@ -637,6 +654,17 @@ async function selectObject(obj: MonitorObject) {
   } finally {
     detailLoading.value = false
   }
+}
+
+async function handleStatDateChange() {
+  const next = nearestAllowedDate(statDate.value)
+  if (next !== statDate.value) {
+    dateNotice.value = `所选日期 ${statDate.value} 暂无真实日级查询数据，已回退到最近可用日期 ${next}。`
+    statDate.value = next
+  } else if (dimensions.value?.coverage_basis === 'feature_missing_rate') {
+    dateNotice.value = '当前日期仅开放有真实日级查询数据的日期。'
+  }
+  await refreshSelectedDetail()
 }
 
 async function refreshSelectedDetail() {
@@ -759,6 +787,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.date-display-label {
+  font-size: 12px;
+  color: #5a6280;
+  margin-bottom: 4px;
+}
+
 .date-input {
   background: transparent;
   border: 0;

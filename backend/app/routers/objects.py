@@ -26,6 +26,7 @@ from app.services.clickhouse_mapping import UnsupportedClickHouseCountry
 from app.services.clickhouse_realtime_metrics import (
     build_clickhouse_metric_rows,
     build_clickhouse_trend,
+    get_clickhouse_date_coverage,
     get_clickhouse_object,
     list_clickhouse_objects,
     normalize_stat_date,
@@ -362,13 +363,22 @@ async def object_detail(
             obj = get_clickhouse_object(object_type, object_code, c or "ID")
             if obj is None:
                 return err(f"ClickHouse object {object_type}/{object_code} not found", code=404)
-            stat_date = normalize_stat_date(stat_date)
+            requested_stat_date = normalize_stat_date(stat_date)
+            coverage = await get_clickhouse_date_coverage(country=c or "ID")
+            query_available_dates = coverage.get("query_available_dates_1d") or []
+            effective_stat_date = requested_stat_date
+            query_unavailable_reason = None
+            if granularity == "1d" and query_available_dates and requested_stat_date not in query_available_dates:
+                effective_stat_date = coverage.get("query_latest_date_1d") or query_available_dates[-1]
+                query_unavailable_reason = (
+                    f"所选日期 {requested_stat_date} 在当前国家下没有真实日级查询数据，已回退到最近可用日期 {effective_stat_date}。"
+                )
             rules_r = await db.execute(select(AlertRuleConfig).where(AlertRuleConfig.rule_status == "active", AlertRuleConfig.alert_enabled == 1))
             rules = list(rules_r.scalars().all())
             metric_rows = await build_clickhouse_metric_rows(
                 object_type=object_type,
                 object_code=object_code,
-                stat_date=stat_date,
+                stat_date=effective_stat_date,
                 granularity=granularity,
                 country=c or "ID",
                 scene=scene,
@@ -409,6 +419,10 @@ async def object_detail(
                 "latest_alerts": latest_alerts,
                 "distribution": distribution,
                 "chart_type": chart_type,
+                "requested_stat_date": requested_stat_date,
+                "effective_stat_date": effective_stat_date,
+                "query_unavailable_reason": query_unavailable_reason,
+                "query_available_dates_1d": query_available_dates,
             })
 
         obj_filters = [

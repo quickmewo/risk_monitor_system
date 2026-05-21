@@ -10,9 +10,10 @@
 
     <div class="date-bar">
       <span class="date-bar-label">查询日期</span>
+      <span class="date-display-label">当前选择：{{ displayedStatDate }}</span>
       <label class="cal-trigger">
         <span>📅</span>
-        <input v-model="statDate" type="date" class="date-input" @change="loadCenter" />
+        <input v-model="statDate" :min="dateInputMin" :max="dateInputMax" type="date" class="date-input" @change="handleStatDateChange" />
         <span class="mode-badge single">{{ granularityLabel }}</span>
       </label>
       <div class="granularity-switch" aria-label="预警粒度">
@@ -228,13 +229,15 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getAlertCenter, getAlertDetail } from '../api/alerts'
-import type { AlertCenterItem, AlertCenterSummary, AlertDetailEvent, AlertDetailResponse, AlertDimensions, AlertGroupItem, KpiCard } from '../api/types'
+import { getDimensionOptions } from '../api/dimensions'
+import type { AlertCenterItem, AlertCenterSummary, AlertDetailEvent, AlertDetailResponse, AlertDimensions, AlertGroupItem, KpiCard, DimensionOptions } from '../api/types'
 import { currentCountry, loadAvailableCountries } from '../stores/country'
 
 const router = useRouter()
 const statDate = ref('')
-const mode = ref<'latest' | 'date'>('latest')
+const mode = ref<'latest' | 'date'>('date')
 const granularity = ref('all')
+const dimensions = ref<DimensionOptions | null>(null)
 const loading = ref(false)
 const detailLoading = ref(false)
 const keyword = ref('')
@@ -257,6 +260,11 @@ const MAX_LEFT_PANEL_WIDTH = 680
 const leftPanelWidth = ref(DEFAULT_LEFT_PANEL_WIDTH)
 let resizeStartX = 0
 let resizeStartWidth = DEFAULT_LEFT_PANEL_WIDTH
+
+const allowedQueryDates = computed(() => dimensions.value?.query_available_dates_1d || [])
+const dateInputMin = computed(() => allowedQueryDates.value[0] || dimensions.value?.table_date_range?.min_ds || undefined)
+const dateInputMax = computed(() => allowedQueryDates.value[allowedQueryDates.value.length - 1] || dimensions.value?.table_date_range?.max_ds || undefined)
+const displayedStatDate = computed(() => statDate.value || todayDate())
 
 const alertGroups = computed(() => [
   { level: 'P0', items: items.value.filter((item) => item.level === 'P0') },
@@ -779,6 +787,45 @@ function baselineCaption(event: AlertDetailEvent) {
   return '配置基线：近30天'
 }
 
+function todayDate() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+function nearestAllowedDate(date: string): string {
+  const dates = allowedQueryDates.value
+  if (!dates.length) return date
+  if (dates.includes(date)) return date
+  const earlier = [...dates].filter((value) => value <= date)
+  if (earlier.length) return earlier[earlier.length - 1]
+  return dates[0]
+}
+
+function syncStatDateFromDimensions() {
+  const today = todayDate()
+  const availableDates = allowedQueryDates.value.length ? allowedQueryDates.value : (dimensions.value?.available_stat_dates || [])
+  if (availableDates.includes(today)) {
+    statDate.value = today
+    return
+  }
+  if (dateInputMax.value) {
+    statDate.value = dateInputMax.value
+    return
+  }
+  statDate.value = today
+}
+
+async function loadDimensions() {
+  dimensions.value = await getDimensionOptions(currentCountry.value)
+  syncStatDateFromDimensions()
+}
+
+async function handleStatDateChange() {
+  const next = nearestAllowedDate(statDate.value)
+  if (next !== statDate.value) statDate.value = next
+  await loadCenter()
+}
+
 function handleResize() {
   if (alertChart) alertChart.resize()
 }
@@ -889,10 +936,11 @@ function goToQuery(objectType: string, objectCode: string) {
   router.push({ path: '/query', query: { object_type: objectType, object_code: objectCode } })
 }
 
-watch(currentCountry, () => {
+watch(currentCountry, async () => {
   selectedEventId.value = null
   detail.value = null
-  loadCenter()
+  await loadDimensions()
+  await loadCenter()
 })
 
 onMounted(async () => {
@@ -900,7 +948,8 @@ onMounted(async () => {
   if (Number.isFinite(savedWidth)) setLeftPanelWidth(savedWidth, false)
   window.addEventListener('resize', handleResize)
   await loadAvailableCountries()
-  loadCenter()
+  await loadDimensions()
+  await loadCenter()
 })
 
 onUnmounted(() => {
@@ -916,6 +965,11 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.date-display-label {
+  font-size: 12px;
+  color: #5a6280;
+}
+
 .date-input {
   background: transparent;
   border: 0;

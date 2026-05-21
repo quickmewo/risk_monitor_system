@@ -103,6 +103,9 @@ async def dimension_options(
                 "source": "clickhouse",
                 "latest_stat_date": coverage.get("latest_stat_date"),
                 "available_stat_dates": coverage.get("available_stat_dates") or [],
+                "query_available_dates_1d": coverage.get("query_available_dates_1d") or [],
+                "query_latest_date_1d": coverage.get("query_latest_date_1d"),
+                "coverage_basis": coverage.get("coverage_basis"),
                 "table_date_range": coverage.get("table_date_range") or {"min_ds": None, "max_ds": None},
                 "metric_availability": coverage.get("metric_availability") or {},
             })

@@ -176,6 +176,9 @@ async def get_clickhouse_date_coverage(
         },
         "available_stat_dates": available_stat_dates,
         "latest_stat_date": latest_stat_date,
+        "query_available_dates_1d": missing_rate_dates,
+        "query_latest_date_1d": latest_missing_rate_stat_date,
+        "coverage_basis": "feature_missing_rate",
         "metric_availability": {
             "feature": {
                 "missing_rate": {
