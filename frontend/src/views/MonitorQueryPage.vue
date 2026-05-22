@@ -87,7 +87,7 @@
         </div>
         <div class="query-results">
           <div v-if="loading" class="q-list-empty">加载中...</div>
-          <div v-else-if="filteredObjects.length === 0" class="q-list-empty">无匹配对象</div>
+          <div v-else-if="filteredObjects.length === 0" class="q-list-empty">{{ emptyObjectMessage }}</div>
           <div
             v-for="obj in filteredObjects"
             v-else
@@ -267,6 +267,12 @@ const baselineText = computed(() => {
   return '配置基线：近30天'
 })
 const displayedStatDate = computed(() => statDate.value || todayDate())
+const emptyObjectMessage = computed(() => {
+  if (dimensions.value?.real_object_catalog_ready === false) {
+    return dimensions.value.real_object_catalog_message || '当前未接通真实对象目录'
+  }
+  return '无匹配对象'
+})
 
 const filteredObjects = computed(() => {
   if (quickStatus.value === 'all') return objects.value
@@ -546,6 +552,9 @@ async function loadDimensions() {
     dateNotice.value = dimensions.value?.coverage_basis === 'feature_missing_rate'
       ? '当前日期仅开放有真实日级查询数据的日期。'
       : ''
+    if (dimensions.value?.real_object_catalog_ready === false && dimensions.value.real_object_catalog_message) {
+      dateNotice.value = dimensions.value.real_object_catalog_message
+    }
     syncStatDateFromDimensions()
   } catch (e) {
     console.error('loadDimensions failed', e)

@@ -334,7 +334,7 @@ export interface ObjectAlertsResponse {
    Rules
    ============================================================ */
 export interface RuleListItem {
-  rule_id: number
+  rule_id: string
   rule_code: string
   rule_name: string
   rule_level: string
@@ -344,14 +344,20 @@ export interface RuleListItem {
   object_code: string
   metric_code: string
   country: string
+  analysis_scope_dimensions?: string | null
+  analysis_scope_expr: string
+  locate_dimensions?: string | null
   direction: string
   compare_type: string
   baseline_type: string
   p1_threshold: number | null
   p0_threshold: number | null
-  threshold_unit: string
-  aggregation_hierarchy: string
+  threshold_unit: string | null
+  aggregation_hierarchy: string | null
+  version?: number
   remark: string | null
+  created_at?: string | null
+  updated_at?: string | null
 }
 
 export interface RuleListResponse {
@@ -359,6 +365,38 @@ export interface RuleListResponse {
   page: number
   page_size: number
   items: RuleListItem[]
+}
+
+export interface RuleDetailResponse extends RuleListItem {}
+
+export interface RuleUpsertPayload {
+  rule_code: string
+  rule_name: string
+  rule_level: string
+  rule_status: string
+  alert_enabled: number
+  object_type: string
+  object_code: string
+  metric_code: string
+  country?: string
+  analysis_scope_dimensions?: string | null
+  analysis_scope_expr?: string
+  locate_dimensions?: string | null
+  aggregation_hierarchy?: string | null
+  direction: string
+  compare_type: string
+  baseline_type: string
+  p1_threshold?: number | null
+  p0_threshold?: number | null
+  threshold_unit?: string | null
+  remark?: string | null
+}
+
+export interface RuleValidationResponse {
+  normalized: RuleUpsertPayload
+  errors: string[]
+  warnings: string[]
+  valid: boolean
 }
 
 export interface EffectiveCandidate {
@@ -399,6 +437,8 @@ export interface DimensionOptions {
   query_available_dates_1d?: string[]
   query_latest_date_1d?: string | null
   coverage_basis?: string | null
+  real_object_catalog_ready?: boolean
+  real_object_catalog_message?: string | null
   table_date_range?: { min_ds: string | null; max_ds: string | null }
   metric_availability?: {
     feature?: {

@@ -27,45 +27,6 @@ from app.services.metric_calculators.data_provider import ClickHouseDataProvider
 from app.services.metric_calculators.registry import build_default_registry
 
 
-SUPPORTED_OBJECTS = [
-    {
-        "object_id": 9001,
-        "object_type": "feature",
-        "object_code": "credit_score",
-        "object_name": "credit_score",
-        "country": "ID",
-        "description": "ClickHouse feature from udp.feature_id01",
-        "is_active": 1,
-    },
-    {
-        "object_id": 9002,
-        "object_type": "model_score",
-        "object_code": "risk_score_model",
-        "object_name": "risk_score_model",
-        "country": "ID",
-        "description": "ClickHouse model score from udp.feature_id01",
-        "is_active": 1,
-    },
-    {
-        "object_id": 9003,
-        "object_type": "rule",
-        "object_code": "approve",
-        "object_name": "approve",
-        "country": "ID",
-        "description": "ClickHouse rule rate from rule__approve",
-        "is_active": 1,
-    },
-    {
-        "object_id": 9004,
-        "object_type": "rule",
-        "object_code": "high_risk_reject",
-        "object_name": "high_risk_reject",
-        "country": "ID",
-        "description": "ClickHouse rule rate from rule__high_risk_reject",
-        "is_active": 1,
-    },
-]
-
 FEATURE_METRIC_CODES_BY_GRANULARITY = {
     "1d": ["missing_rate"],
     "1w": ["psi", "missing_rate_std_4w", "psi_std_4w"],
@@ -105,10 +66,6 @@ def list_clickhouse_objects(
 ) -> list[dict]:
     normalized_country = (country or "ID").strip().upper()
     rows = _metadata_feature_objects(normalized_country)
-    if not rows:
-        rows = [dict(item) for item in SUPPORTED_OBJECTS if item["country"] == normalized_country]
-        if not rows and normalized_country == "ID":
-            rows = [dict(item) for item in SUPPORTED_OBJECTS]
     if object_type:
         rows = [item for item in rows if item["object_type"] == object_type]
     if keyword:
@@ -1027,12 +984,80 @@ def _known_unavailable_metrics(object_type: str, object_code: str) -> list[Realt
 
 def _metadata_feature_objects(country: str) -> list[dict[str, Any]]:
     catalog = MetadataCatalog()
-    if not catalog.is_enabled():
-        return []
+    if catalog.is_enabled():
+        try:
+            rows = catalog.list_feature_objects(country)
+            if rows:
+                return rows
+        except MetadataCatalogUnavailableError:
+            pass
+    return _clickhouse_feature_objects(country)
+
+
+def _clickhouse_feature_objects(country: str) -> list[dict[str, Any]]:
     try:
-        return catalog.list_feature_objects(country)
-    except MetadataCatalogUnavailableError:
+        mapping = resolve_clickhouse_table(country)
+    except Exception:
         return []
+
+    definition_by_name = {}
+    catalog = MetadataCatalog()
+    if catalog.is_enabled():
+        try:
+            definition_by_name = catalog._feature_definition_map()
+        except MetadataCatalogUnavailableError:
+            definition_by_name = {}
+
+    payload = ClickHouseClient()._execute_sync(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON", {})
+    rows = payload.get("data") or []
+    feature_names = [name for name in (_clickhouse_feature_name(row.get("name")) for row in rows) if name]
+    items: list[dict[str, Any]] = []
+    for index, feature_name in enumerate(feature_names, start=1):
+        definition = definition_by_name.get(feature_name, {})
+        description = str(
+            definition.get("description")
+            or definition.get("output_name")
+            or f"Feature {feature_name} from ClickHouse table {mapping.full_table}"
+        ).strip()
+        items.append(
+            {
+                "object_id": 200000 + index,
+                "object_type": "feature",
+                "object_code": feature_name,
+                "object_name": feature_name,
+                "country": mapping.country,
+                "description": description,
+                "is_active": 1,
+                "bid": mapping.bid,
+                "feature_type": definition.get("feature_type"),
+                "source": definition.get("source") or "clickhouse_schema",
+            }
+        )
+    return items
+
+
+def _clickhouse_feature_name(column_name: Any) -> str | None:
+    name = str(column_name or "").strip()
+    if not name:
+        return None
+    if name in {
+        "entity_id",
+        "ds",
+        "scene",
+        "segment",
+        "request_id",
+        "os",
+        "app_id",
+        "channel",
+        "utm_source",
+        "y_label",
+        "risk_score_model",
+        "created_at",
+    }:
+        return None
+    if name.startswith(("rule__", "flow__", "exp__")):
+        return None
+    return name
 
 
 def _unavailable_metric_dto(

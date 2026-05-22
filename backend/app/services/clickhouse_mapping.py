@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 from typing import Any
 
 from app.core.config import get_clickhouse_settings
@@ -92,7 +93,15 @@ def resolve_clickhouse_table(country: str | None = "ID", bid: str | None = None)
                 )
             database = get_clickhouse_settings().database
             preferred_table = f"decision_{resolved_bid}"
-            table = preferred_table if _clickhouse_table_exists(database, preferred_table) else _fallback_table_for_country(normalized)
+            if _clickhouse_table_exists(database, preferred_table):
+                table = preferred_table
+            else:
+                legacy_table = _legacy_table_for_country(normalized)
+                if legacy_table is None or not _clickhouse_table_exists(database, legacy_table):
+                    raise UnsupportedClickHouseCountry(
+                        f"no ClickHouse table found for country {normalized}: tried {preferred_table}"
+                    )
+                table = legacy_table
             return ClickHouseTableMapping(
                 country=resolution.country,
                 bid=resolved_bid,
@@ -111,15 +120,7 @@ def resolve_clickhouse_table(country: str | None = "ID", bid: str | None = None)
 
 
 def list_supported_clickhouse_countries() -> list[str]:
-    countries: list[str] = []
-    metadata_catalog = MetadataCatalog()
-    if metadata_catalog.is_enabled():
-        try:
-            for country in metadata_catalog.list_countries():
-                if supports_clickhouse_country(country):
-                    countries.append(country)
-        except MetadataCatalogUnavailableError:
-            countries = []
+    countries = _decision_table_countries()
     if countries:
         return countries
     return [country for country in sorted(_MAPPINGS) if supports_clickhouse_country(country)]
@@ -127,8 +128,12 @@ def list_supported_clickhouse_countries() -> list[str]:
 
 @lru_cache(maxsize=64)
 def supports_clickhouse_country(country: str | None = "ID") -> bool:
+    normalized = _normalize_country(country)
+    decision_countries = set(_decision_table_countries())
+    if decision_countries:
+        return normalized in decision_countries
     try:
-        mapping = resolve_clickhouse_table(country)
+        mapping = resolve_clickhouse_table(normalized)
     except UnsupportedClickHouseCountry:
         return False
     return bool(mapping.table and _clickhouse_table_exists(mapping.database, mapping.table))
@@ -201,11 +206,77 @@ def _clickhouse_table_exists(database: str, table: str) -> bool:
     return bool(rows and int(rows[0].get("matched") or 0) > 0)
 
 
-def _fallback_table_for_country(country: str) -> str:
+@lru_cache(maxsize=8)
+def _decision_table_countries() -> list[str]:
+    database = get_clickhouse_settings().database
+    try:
+        payload = ClickHouseClient()._execute_sync(
+            """
+            SELECT name
+            FROM system.tables
+            WHERE database = {database:String}
+              AND startsWith(name, 'decision_')
+            ORDER BY name
+            FORMAT JSON
+            """,
+            {"database": database},
+        )
+    except ClickHouseQueryError:
+        return []
+
+    countries: list[str] = []
+    metadata_catalog = MetadataCatalog()
+    for row in payload.get("data") or []:
+        table_name = str(row.get("name") or "").strip()
+        bid = _bid_from_decision_table_name(table_name)
+        if not bid:
+            continue
+        country = _country_from_bid(bid, metadata_catalog)
+        if country and country not in countries:
+            countries.append(country)
+    return countries
+
+
+def _bid_from_decision_table_name(table_name: str) -> str | None:
+    match = re.fullmatch(r"decision_([a-z0-9_]+)", table_name)
+    if not match:
+        return None
+    return match.group(1)
+
+
+def _country_from_bid(bid: str, metadata_catalog: MetadataCatalog) -> str | None:
+    if metadata_catalog.is_enabled():
+        try:
+            rows = metadata_catalog._query(
+                """
+                SELECT UPPER(country) AS country
+                FROM business_line
+                WHERE bid = %s
+                  AND country IS NOT NULL
+                  AND country != ''
+                ORDER BY country
+                LIMIT 1
+                """,
+                (bid,),
+            )
+            if rows:
+                country = str(rows[0].get("country") or "").strip().upper()
+                if country:
+                    return country
+        except MetadataCatalogUnavailableError:
+            pass
+
+    for country, mapping in _MAPPINGS.items():
+        if mapping.bid == bid:
+            return country
+    return None
+
+
+def _legacy_table_for_country(country: str) -> str | None:
     mapping = _MAPPINGS.get(country)
     if mapping is not None:
         return mapping.table
-    return "feature_id01"
+    return None
 
 
 def _uses_legacy_feature_table(country: str | None, bid: str | None = None) -> bool:

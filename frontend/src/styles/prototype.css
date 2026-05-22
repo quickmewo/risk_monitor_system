@@ -268,8 +268,9 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 
 /* rules: 内容超出一屏时可向下滚动 */
 .page.rules-page {
+  flex: 1 1 auto;
   height: auto;
-  min-height: 100%;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
 }

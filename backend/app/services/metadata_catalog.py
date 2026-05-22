@@ -192,24 +192,26 @@ class MetadataCatalog:
     def _query(self, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
         if not self.settings.is_configured:
             raise MetadataCatalogUnavailableError("metadata mysql settings are not configured")
-        connection = pymysql.connect(
-            host=self.settings.host,
-            port=self.settings.port,
-            user=self.settings.user,
-            password=self.settings.password,
-            database=self.settings.database,
-            cursorclass=DictCursor,
-            charset="utf8mb4",
-            autocommit=True,
-            read_timeout=self.settings.timeout_seconds,
-            write_timeout=self.settings.timeout_seconds,
-            connect_timeout=self.settings.timeout_seconds,
-        )
+        connection = None
         try:
+            connection = pymysql.connect(
+                host=self.settings.host,
+                port=self.settings.port,
+                user=self.settings.user,
+                password=self.settings.password,
+                database=self.settings.database,
+                cursorclass=DictCursor,
+                charset="utf8mb4",
+                autocommit=True,
+                read_timeout=self.settings.timeout_seconds,
+                write_timeout=self.settings.timeout_seconds,
+                connect_timeout=self.settings.timeout_seconds,
+            )
             with connection.cursor() as cursor:
                 cursor.execute(sql, params)
                 return list(cursor.fetchall())
         except pymysql.MySQLError as exc:
             raise MetadataCatalogUnavailableError(f"metadata mysql query failed: {exc}") from exc
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()

@@ -108,6 +108,8 @@ async def dimension_options(
                 "coverage_basis": coverage.get("coverage_basis"),
                 "table_date_range": coverage.get("table_date_range") or {"min_ds": None, "max_ds": None},
                 "metric_availability": coverage.get("metric_availability") or {},
+                "real_object_catalog_ready": bool(feature_objects),
+                "real_object_catalog_message": None if feature_objects else "当前未接通真实 metadata 对象目录，已禁用 mock/fallback 对象接入。",
             })
 
         # LEGACY: source=seed remains available only for explicit debug/demo

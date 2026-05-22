@@ -191,6 +191,17 @@ def test_registry_agg_level_filter():
     assert reason == "no_rule"
 
 
+def test_registry_scope_specificity_overrides_wider_rule():
+    global_rule = _make_rule("global", "feature", "ALL", "psi", "ALL", id=1)
+    scoped_rule = _make_rule("global", "feature", "ALL", "psi", "ALL", id=2)
+    scoped_rule.analysis_scope_expr = "scene=apply"
+    mr = _make_mr("feature", "credit_score", "psi", "NG")
+    mr.scene = "apply"
+    matched, reason = find_rule_for_result(mr, [global_rule, scoped_rule])
+    assert matched is scoped_rule
+    assert reason == "global"
+
+
 # ===========================================================================
 # 3. Evaluator tests
 # ===========================================================================
