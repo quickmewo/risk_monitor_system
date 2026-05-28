@@ -22,6 +22,7 @@ from app.services.alert_source_utils import (
 )
 from app.services.clickhouse_alert_event_generator import alert_identity_key_for_event, occurrence_hour_for_event
 from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_rows
+from app.services.metadata_catalog import MetadataCatalog, MetadataCatalogUnavailableError
 from app.services.kpi_card_builder import build_detail_kpi_cards, enrich_kpi_cards_with_chart_blocks
 from app.services.object_distribution_builder import build_chart_blocks
 
@@ -39,6 +40,18 @@ def _latest_events_by_identity(events: list[AlertEvent]) -> list[AlertEvent]:
         if key not in latest:
             latest[key] = event
     return list(latest.values())
+
+
+def _monitored_feature_count(country: str | None) -> int | None:
+    if not country:
+        return None
+    catalog = MetadataCatalog()
+    if not catalog.is_enabled():
+        return None
+    try:
+        return catalog.count_monitored_features(country)
+    except MetadataCatalogUnavailableError:
+        return None
 
 
 def _identity_filters(ev: AlertEvent) -> list:
@@ -131,9 +144,17 @@ async def alerts_center(
 
         # Summary cards for the default runtime are alert-identity based so hourly
         # ClickHouse event rows do not inflate active alert counts.
-        monitor_target_count = len(summary_events)
-        monitor_target_by_object_type = by_object_type
-        normal_target_count = 0
+        monitored_feature_count = _monitored_feature_count(country)
+        feature_target_count = monitored_feature_count if monitored_feature_count is not None else by_object_type.get("feature", 0)
+        model_target_count = by_object_type.get("model_score", 0)
+        rule_target_count = by_object_type.get("rule", 0)
+        monitor_target_count = feature_target_count + model_target_count + rule_target_count
+        monitor_target_by_object_type = {
+            "feature": feature_target_count,
+            "model_score": model_target_count,
+            "rule": rule_target_count,
+        }
+        normal_target_count = max(monitor_target_count - p0_target_count - p1_target_count, 0)
 
         # items: use item_filters = base_filters + object_type (tab 过滤作用于列表)
         item_filters = base_filters.copy()
@@ -188,7 +209,7 @@ async def alerts_center(
                 "p1_count": p1_count,
                 "total_objects": total_objects,
                 "by_object_type": by_object_type,
-                "summary_basis": "alert_event",
+                "summary_basis": "monitor_target",
                 "monitor_target_count": monitor_target_count,
                 "monitor_target_by_object_type": monitor_target_by_object_type,
                 "p0_target_count": p0_target_count,

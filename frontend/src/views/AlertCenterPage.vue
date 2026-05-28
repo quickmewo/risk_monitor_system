@@ -73,7 +73,10 @@
                 <div class="tg-group-hd">
                   <div class="dot" :class="levelDotClass(grp.group_level)"></div>
                   <div>
-                    <div class="tg-group-name">{{ grp.object_code }}</div>
+                    <div class="tg-group-name">
+                      <span>{{ grp.object_code }}</span>
+                      <span v-if="latestGroupTriggerTime(grp)" class="tg-trigger-time">{{ latestGroupTriggerTime(grp) }}</span>
+                    </div>
                     <div class="tg-group-type">
                       {{ objectTypeLabel(grp.object_type) }} · {{ leftMetricLabel(grp.metric_code) }}
                     </div>
@@ -298,6 +301,23 @@ function groupLevelRank(level: string) {
 function dimSortKey(item: AlertCenterItem) {
   const d = item.dimensions
   return [d.app_id, d.channel, d.customer_group].join('|')
+}
+
+function latestGroupTriggerTime(group: AlertGroupItem) {
+  const values = group.events
+    .map((item) => item.occurrence_hour || item.source_info?.event_batch_id || item.stat_date)
+    .filter(Boolean) as string[]
+  if (!values.length) return ''
+  const sorted = values.sort()
+  return formatTriggerTime(sorted[sorted.length - 1])
+}
+
+function formatTriggerTime(value: string | undefined) {
+  if (!value) return ''
+  const normalized = value.replace('T', ' ').replace(/\+.*$/, '').replace(/Z$/, '')
+  if (/^\d{4}-\d{2}-\d{2} \d{2}/.test(normalized)) return normalized.slice(5, 16)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return normalized.slice(5)
+  return value
 }
 
 const leftPanelGroups = computed(() => {
@@ -991,6 +1011,14 @@ onUnmounted(() => {
 
 .type-tab {
   background: transparent;
+}
+
+.tg-trigger-time {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #8a92a6;
+  white-space: nowrap;
 }
 
 .history-panel {

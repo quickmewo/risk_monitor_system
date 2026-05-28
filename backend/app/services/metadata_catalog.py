@@ -75,6 +75,10 @@ class MetadataCatalog:
         primary_bid = sorted(bids, key=lambda bid: (-monitored_counts.get(bid, 0), bid))[0]
         return CountryBidResolution(country=normalized_country.upper(), bids=bids, primary_bid=primary_bid)
 
+    def count_monitored_features(self, country: str) -> int:
+        resolution = self.resolve_country_bids(country)
+        return len(self._monitored_feature_rows(resolution))
+
     def list_feature_objects(self, country: str) -> list[dict[str, Any]]:
         resolution = self.resolve_country_bids(country)
         definition_by_name = self._feature_definition_map()
