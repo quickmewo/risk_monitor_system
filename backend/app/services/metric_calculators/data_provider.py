@@ -22,6 +22,8 @@ from app.services.metric_calculators.psi_utils import (
 )
 from app.services.feature_distribution_snapshot_service import (
     BIN_METHOD_EQUAL_WIDTH_10,
+    WINDOW_TYPE_NATURAL_WEEK,
+    WINDOW_TYPE_ROLLING_7D,
     SnapshotKey,
     load_feature_distribution_snapshot,
     save_feature_distribution_snapshot,
@@ -206,8 +208,11 @@ class ClickHouseDataProvider(DataProvider):
         if request.metric_code != "psi":
             raise DataUnavailableError(f"distribution bins are not available for {request.metric_code}")
         if not baseline_spec.baseline_window_start or not baseline_spec.current_window_start:
-            raise DataUnavailableError("previous natural week windows are not resolved")
+            raise DataUnavailableError("PSI comparison windows are not resolved")
 
+        window_type = _psi_window_type(baseline_spec)
+        baseline_label = "previous rolling 7-day window" if window_type == WINDOW_TYPE_ROLLING_7D else "previous natural week"
+        current_label = "current rolling 7-day window" if window_type == WINDOW_TYPE_ROLLING_7D else "current natural week"
         column = _validate_column(request.source_column or request.object_code)
         current_values = await self._feature_values_for_window(
             request=request,
@@ -216,7 +221,7 @@ class ClickHouseDataProvider(DataProvider):
             window_end=baseline_spec.current_window_end,
         )
         if not current_values:
-            raise DataUnavailableError("missing current week feature values for PSI")
+            raise DataUnavailableError(f"missing {current_label} feature values for PSI")
 
         baseline_key = _snapshot_key(
             request=request,
@@ -246,7 +251,7 @@ class ClickHouseDataProvider(DataProvider):
                     for row in snapshot["rows"]
                 ],
             }
-            baseline_edges_source = "saved_previous_week_snapshot"
+            baseline_edges_source = f"saved_{window_type}_snapshot"
         elif strict_snapshot:
             raise DataUnavailableError("missing_previous_week_snapshot")
         else:
@@ -258,10 +263,10 @@ class ClickHouseDataProvider(DataProvider):
                 window_end=baseline_spec.baseline_window_end,
             )
             if not baseline_values:
-                raise DataUnavailableError("missing previous week feature values for PSI baseline bins")
+                raise DataUnavailableError(f"missing {baseline_label} feature values for PSI baseline bins")
             baseline_edges = None
             baseline_distribution = None
-            baseline_edges_source = "generated_from_previous_week_raw_values_fallback"
+            baseline_edges_source = f"generated_from_{window_type}_raw_values_fallback"
 
         try:
             if baseline_edges is None or baseline_distribution is None:
@@ -278,13 +283,18 @@ class ClickHouseDataProvider(DataProvider):
             window_start=baseline_spec.current_window_start,
             window_end=baseline_spec.current_window_end,
         )
-        saved_snapshot = await save_feature_distribution_snapshot(
-            key=current_key,
-            feature_name=request.source_column or request.object_code,
-            bin_edges=current_week_edges,
-            bin_counts=current_week_new_distribution["bin_counts"],
-            bin_pcts=current_week_new_distribution["bin_pcts"],
-            sample_count=current_week_new_distribution["sample_count"],
+        should_save_snapshot = bool(request.extra_params.get("save_snapshot", True))
+        saved_snapshot = (
+            await save_feature_distribution_snapshot(
+                key=current_key,
+                feature_name=request.source_column or request.object_code,
+                bin_edges=current_week_edges,
+                bin_counts=current_week_new_distribution["bin_counts"],
+                bin_pcts=current_week_new_distribution["bin_pcts"],
+                sample_count=current_week_new_distribution["sample_count"],
+            )
+            if should_save_snapshot
+            else {"saved": False, "reason": "snapshot_save_disabled"}
         )
 
         psi_result = calculate_psi_from_distributions(
@@ -297,8 +307,9 @@ class ClickHouseDataProvider(DataProvider):
             "baseline": baseline_bins,
             "current": current_bins,
             "extra": {
-                "psi_logic": "rolling_previous_natural_week_bins",
-                "baseline_type": "previous_natural_week",
+                "psi_logic": "rolling_7d_previous_7d_bins" if window_type == WINDOW_TYPE_ROLLING_7D else "rolling_previous_natural_week_bins",
+                "baseline_type": baseline_spec.baseline_code,
+                "window_type": window_type,
                 "bin_method": "equal_width_10",
                 "baseline_window_start": baseline_spec.baseline_window_start,
                 "baseline_window_end": baseline_spec.baseline_window_end,
@@ -313,23 +324,23 @@ class ClickHouseDataProvider(DataProvider):
                 "psi_by_bin": psi_result["psi_by_bin"],
                 "epsilon": psi_result["epsilon"],
                 "baseline_bin_edges_source": baseline_edges_source,
-                "previous_week_snapshot_found": snapshot["found"],
+                "baseline_snapshot_found": snapshot["found"],
                 "strict_snapshot": strict_snapshot,
                 "fallback_used": fallback_used,
                 "warning_if_fallback_used": (
-                    "PSI is computable in dev fallback mode, but production strict mode requires saved previous week snapshot."
+                    f"PSI is computable from raw ClickHouse values, but strict mode requires saved {baseline_label} snapshot."
                     if fallback_used
                     else None
                 ),
                 "snapshot_key": current_key.as_dict(),
                 "baseline_snapshot_key": baseline_key.as_dict(),
                 "snapshot_bin_count": len(current_week_new_distribution["bin_counts"]),
-                "current_bucketized_by": "previous_week_bin_edges",
-                "current_week_new_bin_edges": current_week_edges,
-                "current_week_new_bin_counts": current_week_new_distribution["bin_counts"],
-                "current_week_new_bin_pcts": current_week_new_distribution["bin_pcts"],
-                "current_week_snapshot_saved": saved_snapshot["saved"],
-                "current_week_new_bins_saved": saved_snapshot["saved"],
+                "current_bucketized_by": "baseline_window_bin_edges",
+                "current_window_new_bin_edges": current_week_edges,
+                "current_window_new_bin_counts": current_week_new_distribution["bin_counts"],
+                "current_window_new_bin_pcts": current_week_new_distribution["bin_pcts"],
+                "current_window_snapshot_saved": saved_snapshot["saved"],
+                "current_window_new_bins_saved": saved_snapshot["saved"],
                 "edge_underflow_to_first_bin_tested": True,
                 "edge_overflow_to_last_bin_tested": True,
                 "epsilon_used": True,
@@ -423,14 +434,15 @@ class ClickHouseDataProvider(DataProvider):
         window_start: str,
         window_end: str,
     ) -> list[float]:
+        value_expr = f"toFloat64OrNull(toString({column}))"
         payload = await self.client.execute(
             f"""
-                SELECT toFloat64({column}) AS value
+                SELECT {value_expr} AS value
                 FROM {self._full_table()}
                 WHERE {_date_column(request.country)} >= toDate({{window_start:String}})
                   AND {_date_column(request.country)} <= toDate({{window_end:String}})
                   AND {_dimension_where_clause(request)}
-                  AND {column} IS NOT NULL
+                  AND {value_expr} IS NOT NULL
                 FORMAT JSON
             """,
             {
@@ -523,6 +535,12 @@ def _dimension_params(request: MetricCalculationRequest) -> dict[str, Any]:
     return params
 
 
+def _psi_window_type(baseline_spec: BaselineSpec) -> str:
+    if baseline_spec.baseline_code == "previous_rolling_7d":
+        return WINDOW_TYPE_ROLLING_7D
+    return WINDOW_TYPE_NATURAL_WEEK
+
+
 def _snapshot_key(
     *,
     request: MetricCalculationRequest,
@@ -544,6 +562,7 @@ def _snapshot_key(
         window_start=window_start,
         window_end=window_end,
         bin_method=BIN_METHOD_EQUAL_WIDTH_10,
+        window_type=WINDOW_TYPE_ROLLING_7D if request.granularity == "1d" and request.metric_code == "psi" else WINDOW_TYPE_NATURAL_WEEK,
     )
 
 

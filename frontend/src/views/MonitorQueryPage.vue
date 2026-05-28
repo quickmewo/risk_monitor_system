@@ -742,13 +742,20 @@ function firstMetricStatus(codes: string[]) {
   return metric?.level || 'normal'
 }
 
+function formatWindowInfo(windowInfo: KpiCard['window_info']) {
+  const current = windowInfo?.current_window
+  const baseline = windowInfo?.baseline_window
+  if (!current?.start || !current?.end || !baseline?.start || !baseline?.end) return ''
+  return `当前 ${current.start}~${current.end}；基线 ${baseline.start}~${baseline.end}`
+}
+
 function buildQueryKpiCards(objectDetail: ObjectDetailResponse) {
   if (objectDetail.kpi_cards?.length) {
     return objectDetail.kpi_cards.map((card: KpiCard) => ({
       label: card.label,
       value: card.display_value || formatValue(card.value),
       status: card.status || 'normal',
-      sub: card.delta_display || card.threshold_text || '',
+      sub: formatWindowInfo(card.window_info) || card.delta_display || card.threshold_text || '',
     }))
   }
   const type = objectDetail.object.object_type

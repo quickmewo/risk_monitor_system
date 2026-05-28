@@ -73,7 +73,9 @@ async def _cleanup_clickhouse_id_alerts():
         await session.execute(
             delete(AlertEvent).where(
                 AlertEvent.country == "ID",
-                AlertEvent.dedup_key.like("clickhouse|ID|feature|credit_score|missing_rate|2026-05-07|1d|%"),
+                AlertEvent.object_type == "feature",
+                AlertEvent.object_code == "credit_score",
+                AlertEvent.metric_code == "missing_rate",
             )
         )
         await session.commit()
@@ -95,7 +97,9 @@ async def _cleanup_clickhouse_id_generated_alerts():
         await session.execute(
             delete(AlertEvent).where(
                 AlertEvent.country == "ID",
-                AlertEvent.dedup_key.like("clickhouse|ID|model_score|risk_score_model|top10_lift|2026-05-07|1d|approval|%"),
+                AlertEvent.object_type == "model_score",
+                AlertEvent.object_code == "risk_score_model",
+                AlertEvent.metric_code == "top10_lift",
             )
         )
         await session.commit()
@@ -109,6 +113,16 @@ def _feature_generation_params(**overrides):
     }
     params.update(overrides)
     return params
+
+
+def _clickhouse_objects(country="ID", object_type=None):
+    objects = [
+        {"object_type": "feature", "object_code": "credit_score"},
+        {"object_type": "model_score", "object_code": "risk_score_model"},
+    ]
+    if object_type:
+        objects = [item for item in objects if item["object_type"] == object_type]
+    return objects
 
 
 def _model_top10_lift_dto(value=1.6460067234570317):
@@ -215,6 +229,7 @@ async def test_generate_alert_events_dry_run_does_not_write(monkeypatch):
         return _feature_missing_rate_dtos()
 
     monkeypatch.setattr(clickhouse_probe, "build_clickhouse_metric_rows", fake_metric_rows)
+    monkeypatch.setattr(clickhouse_probe, "list_clickhouse_objects", _clickhouse_objects)
     alert_before = await _count_rows(AlertEvent)
     metric_before = await _count_rows(MetricResult)
 
@@ -252,6 +267,7 @@ async def test_generate_alert_events_normal_results_do_not_create_candidates(mon
         return _feature_missing_rate_dtos(_normal_rows())
 
     monkeypatch.setattr(clickhouse_probe, "build_clickhouse_metric_rows", fake_metric_rows)
+    monkeypatch.setattr(clickhouse_probe, "list_clickhouse_objects", _clickhouse_objects)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -272,6 +288,7 @@ async def test_generate_alert_events_persists_unsuppressed_events_and_is_idempot
         return _feature_missing_rate_dtos()
 
     monkeypatch.setattr(clickhouse_probe, "build_clickhouse_metric_rows", fake_metric_rows)
+    monkeypatch.setattr(clickhouse_probe, "list_clickhouse_objects", _clickhouse_objects)
     ng_before = await _count_alerts("NG")
     metric_before = await _count_rows(MetricResult)
 
@@ -320,6 +337,7 @@ async def test_generate_alert_events_payload_contains_source_metadata(monkeypatc
         return _feature_missing_rate_dtos()
 
     monkeypatch.setattr(clickhouse_probe, "build_clickhouse_metric_rows", fake_metric_rows)
+    monkeypatch.setattr(clickhouse_probe, "list_clickhouse_objects", _clickhouse_objects)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -348,6 +366,7 @@ async def test_generate_alert_events_persists_model_top10_lift_from_realtime_met
         return [_model_top10_lift_dto()]
 
     monkeypatch.setattr(clickhouse_probe, "build_clickhouse_metric_rows", fake_metric_rows)
+    monkeypatch.setattr(clickhouse_probe, "list_clickhouse_objects", _clickhouse_objects)
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -438,6 +457,7 @@ async def test_clickhouse_alert_generate_writes_visible_expanded_alerts_and_is_i
                     "metric_code": "top10_lift",
                     "expand_dimensions": "true",
                     "confirm_write": "true",
+                    "run_at": "2026-05-28T10:00:00",
                 },
             )
             center = await client.get(
@@ -452,6 +472,7 @@ async def test_clickhouse_alert_generate_writes_visible_expanded_alerts_and_is_i
                     "metric_code": "top10_lift",
                     "expand_dimensions": "true",
                     "confirm_write": "true",
+                    "run_at": "2026-05-28T10:00:00",
                 },
             )
 
@@ -464,6 +485,8 @@ async def test_clickhouse_alert_generate_writes_visible_expanded_alerts_and_is_i
         assert {event["aggregation_level"] for event in first_data["events"] if event["would_insert"]} == {"ALL", "app_id"}
         assert all(event["metric_code"] == "top10_lift" for event in first_data["events"])
         assert all(event["scene"] == "approval" for event in first_data["events"])
+        assert all(event["occurrence_hour"] == "2026-05-28T10:00:00" for event in first_data["events"])
+        assert all(event["alert_identity_key"] for event in first_data["events"])
 
         items = center.json()["data"]["items"]
         generated_items = [
@@ -485,6 +508,88 @@ async def test_clickhouse_alert_generate_writes_visible_expanded_alerts_and_is_i
         assert await _count_rows(MetricResult) == metric_before
     finally:
         await _cleanup_clickhouse_id_generated_alerts()
+
+
+async def test_clickhouse_alert_generate_keeps_hourly_events_but_center_aggregates(monkeypatch):
+    await _cleanup_clickhouse_id_alerts()
+    metric_before = await _count_rows(MetricResult)
+    rows = [
+        _feature_missing_rate_dto(
+            _row("approval", "Android", "new", "ALL", "ALL", "ALL", 100, 97, 0.97)
+        )
+    ]
+
+    async def fake_expanded_rows(**kwargs):
+        assert kwargs["object_type"] == "feature"
+        assert kwargs["object_code"] == "credit_score"
+        assert kwargs["metric_code"] == "missing_rate"
+        return rows, {"scope_count": 1, "aggregation_level_counts": {"ALL": 1}}
+
+    monkeypatch.setattr(clickhouse_alerts, "build_expanded_clickhouse_metric_rows", fake_expanded_rows)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            first = await client.post(
+                "/api/v1/clickhouse/alerts/generate",
+                params={
+                    "object_type": "feature",
+                    "object_code": "credit_score",
+                    "metric_code": "missing_rate",
+                    "expand_dimensions": "true",
+                    "confirm_write": "true",
+                    "run_at": "2026-05-28T10:00:00",
+                },
+            )
+            duplicate = await client.post(
+                "/api/v1/clickhouse/alerts/generate",
+                params={
+                    "object_type": "feature",
+                    "object_code": "credit_score",
+                    "metric_code": "missing_rate",
+                    "expand_dimensions": "true",
+                    "confirm_write": "true",
+                    "run_at": "2026-05-28T10:00:00",
+                },
+            )
+            next_hour = await client.post(
+                "/api/v1/clickhouse/alerts/generate",
+                params={
+                    "object_type": "feature",
+                    "object_code": "credit_score",
+                    "metric_code": "missing_rate",
+                    "expand_dimensions": "true",
+                    "confirm_write": "true",
+                    "run_at": "2026-05-28T11:00:00",
+                },
+            )
+            center = await client.get(
+                "/api/v1/alerts/center",
+                params={"country": "ID", "source": "clickhouse", "object_type": "feature", "keyword": "credit_score", "page_size": 20},
+            )
+
+        first_data = first.json()["data"]
+        assert first_data["summary"]["generated_count"] == 1
+        assert first_data["summary"]["duplicate_count"] == 0
+        assert first_data["events"][0]["occurrence_hour"] == "2026-05-28T10:00:00"
+
+        duplicate_data = duplicate.json()["data"]
+        assert duplicate_data["summary"]["generated_count"] == 0
+        assert duplicate_data["summary"]["duplicate_count"] == 1
+
+        next_hour_data = next_hour.json()["data"]
+        assert next_hour_data["summary"]["generated_count"] == 1
+        assert next_hour_data["summary"]["duplicate_count"] == 0
+        assert next_hour_data["events"][0]["occurrence_hour"] == "2026-05-28T11:00:00"
+
+        center_data = center.json()["data"]
+        items = [item for item in center_data["items"] if item["object_code"] == "credit_score" and item["metric_code"] == "missing_rate"]
+        assert len(items) == 1
+        assert items[0]["occurrence_hour"] == "2026-05-28T11:00:00"
+        assert center_data["total"] == 1
+        assert await _count_rows(MetricResult) == metric_before
+    finally:
+        await _cleanup_clickhouse_id_alerts()
+
 
 
 def test_stage5_generator_does_not_import_metric_result_or_demo_builder():

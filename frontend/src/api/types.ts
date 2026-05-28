@@ -44,6 +44,8 @@ export interface AlertCenterItem {
   stat_date: string
   granularity: string
   source_info?: AlertSourceInfo
+  alert_identity_key?: string | null
+  occurrence_hour?: string | null
 }
 
 export interface AlertSourceInfo {
@@ -99,6 +101,8 @@ export interface AlertDetailEvent {
   rule_name: string | null
   event_batch_id: string | null
   source_info?: AlertSourceInfo
+  alert_identity_key?: string | null
+  occurrence_hour?: string | null
 }
 
 export interface KpiCard {
@@ -271,7 +275,12 @@ export interface LatestAlert {
   level: string
   stat_date: string
   current_value: number | null
+  threshold_text?: string | null
   reason_text: string | null
+  status?: string
+  created_at?: string | null
+  occurrence_hour?: string | null
+  alert_identity_key?: string | null
   suppressed_by_event_id: number | null
   metric_display?: string
   dimension_display?: string

@@ -28,7 +28,7 @@ from app.services.metric_calculators.registry import build_default_registry
 
 
 FEATURE_METRIC_CODES_BY_GRANULARITY = {
-    "1d": ["missing_rate"],
+    "1d": ["psi", "missing_rate"],
     "1w": ["psi", "missing_rate_std_4w", "psi_std_4w"],
 }
 
@@ -455,8 +455,8 @@ async def _distinct_app_ids(
             FROM {mapping.full_table}
             WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
               AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL", mapping.bid)}
-              AND app_id IS NOT NULL
-              AND app_id != ''
+              AND {get_dimension_column(mapping.country, 'app_id', mapping.bid)} IS NOT NULL
+              AND toString({get_dimension_column(mapping.country, 'app_id', mapping.bid)}) != ''
             ORDER BY app_id
             FORMAT JSON
         """,
@@ -479,9 +479,9 @@ async def _distinct_app_channel_pairs(
             WHERE {get_date_column(mapping.country)} = toDate({{stat_date:String}})
               AND {_dimension_where_clause(mapping.country, scope["scene"], scope["os"], scope["customer_group"], "ALL", "ALL", mapping.bid)}
               AND {get_dimension_column(mapping.country, 'app_id', mapping.bid)} IS NOT NULL
-              AND {get_dimension_column(mapping.country, 'app_id', mapping.bid)} != ''
+              AND toString({get_dimension_column(mapping.country, 'app_id', mapping.bid)}) != ''
               AND {get_dimension_column(mapping.country, 'channel', mapping.bid)} IS NOT NULL
-              AND {get_dimension_column(mapping.country, 'channel', mapping.bid)} != ''
+              AND toString({get_dimension_column(mapping.country, 'channel', mapping.bid)}) != ''
             ORDER BY app_id, channel
             FORMAT JSON
         """,
@@ -590,6 +590,7 @@ async def _feature_metric_rows(
                 channel=channel,
                 aggregation_level=aggregation_level,
                 source_column=source_column,
+                extra_params={"save_snapshot": False} if metric_code == "psi" and granularity == "1d" else None,
             )
         )
     return rows

@@ -20,6 +20,7 @@ from app.services.alert_source_utils import (
     parse_reason_struct,
     source_filter_condition,
 )
+from app.services.clickhouse_alert_event_generator import alert_identity_key_for_event, occurrence_hour_for_event
 from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_rows
 from app.services.kpi_card_builder import build_detail_kpi_cards, enrich_kpi_cards_with_chart_blocks
 from app.services.object_distribution_builder import build_chart_blocks
@@ -29,6 +30,34 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 LEGACY_SOURCE_DEPRECATED_MESSAGE = (
     "legacy source is deprecated; use source=seed only for explicit legacy/debug access."
 )
+
+
+def _latest_events_by_identity(events: list[AlertEvent]) -> list[AlertEvent]:
+    latest: dict[str, AlertEvent] = {}
+    for event in events:
+        key = alert_identity_key_for_event(event)
+        if key not in latest:
+            latest[key] = event
+    return list(latest.values())
+
+
+def _identity_filters(ev: AlertEvent) -> list:
+    return [
+        AlertEvent.suppressed_by_event_id == None,  # noqa: E711
+        AlertEvent.country == ev.country,
+        AlertEvent.object_type == ev.object_type,
+        AlertEvent.object_code == ev.object_code,
+        AlertEvent.metric_code == ev.metric_code,
+        AlertEvent.granularity == ev.granularity,
+        AlertEvent.scene == ev.scene,
+        AlertEvent.os == ev.os,
+        AlertEvent.customer_group == ev.customer_group,
+        AlertEvent.app_id == ev.app_id,
+        AlertEvent.channel == ev.channel,
+        AlertEvent.aggregation_level == ev.aggregation_level,
+        AlertEvent.rule_code == ev.rule_code,
+    ]
+
 
 TEST_OBJECT_FILTERS = (
     lambda model: [
@@ -78,8 +107,6 @@ async def alerts_center(
             base_filters.append(AlertEvent.granularity == granularity)
         if country:
             base_filters.append(AlertEvent.country == country)
-        if level:
-            base_filters.append(AlertEvent.level == level)
         if keyword:
             kw = f"%{keyword}%"
             base_filters.append(or_(
@@ -88,42 +115,23 @@ async def alerts_center(
                 AlertEvent.rule_code.like(kw),
             ))
 
-        # type_counts / p0_count / p1_count / total: use base_filters (不受 object_type tab 影响)
-        p0_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters, AlertEvent.level == "P0"))
-        p0_count = p0_r.scalar() or 0
-        p1_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters, AlertEvent.level == "P1"))
-        p1_count = p1_r.scalar() or 0
-        obj_r = await db.execute(select(func.count(func.distinct(AlertEvent.object_code))).select_from(AlertEvent).where(*base_filters))
-        total_objects = obj_r.scalar() or 0
-        type_counts_r = await db.execute(
-            select(AlertEvent.object_type, func.count())
-            .select_from(AlertEvent).where(*base_filters)
-            .group_by(AlertEvent.object_type)
+        summary_events_r = await db.execute(
+            select(AlertEvent).where(*base_filters)
+            .order_by(AlertEvent.created_at.desc(), AlertEvent.stat_date.desc(), AlertEvent.id.desc())
         )
-        by_object_type = {row[0]: row[1] for row in type_counts_r.all()}
+        summary_events = _latest_events_by_identity(summary_events_r.scalars().all())
+        p0_count = sum(1 for ev in summary_events if ev.level == "P0")
+        p1_count = sum(1 for ev in summary_events if ev.level == "P1")
+        total_objects = len({ev.object_code for ev in summary_events})
+        by_object_type: dict[str, int] = {}
+        for ev in summary_events:
+            by_object_type[ev.object_type] = by_object_type.get(ev.object_type, 0) + 1
+        p0_target_count = p0_count
+        p1_target_count = p1_count
 
-        total_r = await db.execute(select(func.count()).select_from(AlertEvent).where(*base_filters))
-        total = total_r.scalar() or 0
-
-        p0_targets_r = await db.execute(
-            select(AlertEvent.object_type, AlertEvent.object_code, AlertEvent.metric_code)
-            .where(*base_filters, AlertEvent.level == "P0")
-            .distinct()
-        )
-        p0_targets = set(p0_targets_r.all())
-        p1_targets_r = await db.execute(
-            select(AlertEvent.object_type, AlertEvent.object_code, AlertEvent.metric_code)
-            .where(*base_filters, AlertEvent.level == "P1")
-            .distinct()
-        )
-        p1_targets = set(p1_targets_r.all()) - p0_targets
-        p0_target_count = len(p0_targets)
-        p1_target_count = len(p1_targets)
-
-        # Summary cards for the default runtime are now alert_event based so the
-        # page does not silently mix ClickHouse alert_event data with legacy
-        # SQLite metric_result coverage counts.
-        monitor_target_count = p0_target_count + p1_target_count
+        # Summary cards for the default runtime are alert-identity based so hourly
+        # ClickHouse event rows do not inflate active alert counts.
+        monitor_target_count = len(summary_events)
         monitor_target_by_object_type = by_object_type
         normal_target_count = 0
 
@@ -131,13 +139,16 @@ async def alerts_center(
         item_filters = base_filters.copy()
         if object_type:
             item_filters.append(AlertEvent.object_type == object_type)
-        offset = (page - 1) * page_size
-        events_r = await db.execute(
+        item_events_r = await db.execute(
             select(AlertEvent).where(*item_filters)
-            .order_by(AlertEvent.level.asc(), AlertEvent.created_at.desc(), AlertEvent.stat_date.desc())
-            .offset(offset).limit(page_size)
+            .order_by(AlertEvent.created_at.desc(), AlertEvent.stat_date.desc(), AlertEvent.id.desc())
         )
-        events = events_r.scalars().all()
+        aggregated_events = _latest_events_by_identity(item_events_r.scalars().all())
+        if level:
+            aggregated_events = [ev for ev in aggregated_events if ev.level == level]
+        total = len(aggregated_events)
+        offset = (page - 1) * page_size
+        events = aggregated_events[offset:offset + page_size]
 
         items = []
         for ev in events:
@@ -167,6 +178,8 @@ async def alerts_center(
                 "stat_date": ev.stat_date,
                 "granularity": ev.granularity,
                 "source_info": build_source_info(ev, compact=True),
+                "alert_identity_key": alert_identity_key_for_event(ev),
+                "occurrence_hour": occurrence_hour_for_event(ev),
             })
 
         return ok({
@@ -301,11 +314,13 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
         active_metric_alerts = build_active_metric_alerts(peer_events)
         sibling_metrics = [serialize_metric_row(row, rules, event=ev) for row in sibling_rows]
 
+        identity_key = alert_identity_key_for_event(ev)
+        history_filters = _identity_filters(ev)
         history_r = await db.execute(
             select(AlertEvent)
-            .where(AlertEvent.object_type == ev.object_type, AlertEvent.object_code == ev.object_code)
-            .order_by(AlertEvent.stat_date.desc(), AlertEvent.created_at.desc())
-            .limit(10)
+            .where(*history_filters)
+            .order_by(AlertEvent.created_at.desc(), AlertEvent.stat_date.desc(), AlertEvent.id.desc())
+            .limit(20)
         )
         history = [
             {
@@ -314,9 +329,15 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
                 "level": h.level,
                 "metric_code": h.metric_code,
                 "current_value": h.current_value,
+                "threshold_text": h.threshold_text,
                 "reason_text": h.reason_text,
+                "status": h.status,
+                "created_at": h.created_at.isoformat() if h.created_at else None,
+                "occurrence_hour": occurrence_hour_for_event(h),
+                "alert_identity_key": alert_identity_key_for_event(h),
             }
             for h in history_r.scalars().all()
+            if alert_identity_key_for_event(h) == identity_key
         ]
 
         return ok({
@@ -334,6 +355,8 @@ async def alert_detail(event_id: int, db: AsyncSession = Depends(get_db)):
                 "rule_code": ev.rule_code, "rule_name": ev.rule_name,
                 "event_batch_id": ev.event_batch_id,
                 "source_info": build_source_info(ev, compact=False),
+                "alert_identity_key": identity_key,
+                "occurrence_hour": occurrence_hour_for_event(ev),
             },
             "matched_rule": rule_data,
             "rule": rule_data,

@@ -54,6 +54,21 @@ class BaselineResolver:
         baseline_type: str,
     ) -> BaselineSpec:
         stat_date = datetime.strptime(request.stat_date, "%Y-%m-%d").date()
+        if request.granularity == "1d":
+            current_end = stat_date
+            current_start = current_end - timedelta(days=6)
+            baseline_end = current_start - timedelta(days=1)
+            baseline_start = baseline_end - timedelta(days=6)
+            return BaselineSpec(
+                baseline_type=baseline_type,
+                current_window_start=current_start.isoformat(),
+                current_window_end=current_end.isoformat(),
+                baseline_window_start=baseline_start.isoformat(),
+                baseline_window_end=baseline_end.isoformat(),
+                baseline_code="previous_rolling_7d",
+                requires_distribution=True,
+            )
+
         current_start = stat_date - timedelta(days=stat_date.weekday())
         current_end = current_start + timedelta(days=6)
         baseline_start = current_start - timedelta(days=7)

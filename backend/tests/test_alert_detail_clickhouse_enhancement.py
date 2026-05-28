@@ -142,5 +142,8 @@ async def test_clickhouse_alert_detail_returns_full_feature_kpis_and_chart_block
 
         assert data["distribution"] is None
         assert data["chart_type"] == "distribution"
+        assert data["event"]["alert_identity_key"]
+        assert data["history"]
+        assert all(item["metric_code"] == "missing_rate" for item in data["history"])
     finally:
         await _delete_event(event_id)

@@ -201,6 +201,17 @@
             </template>
           </div>
 
+          <div v-if="detail.history?.length" class="history-panel">
+            <div class="history-title">触发历史</div>
+            <div class="history-list">
+              <div v-for="item in detail.history" :key="item.event_id" class="history-row">
+                <span class="badge" :class="levelBadgeClass(item.level)">{{ levelBadgeText(item.level) }}</span>
+                <span class="history-time">{{ item.occurrence_hour || item.created_at || item.stat_date }}</span>
+                <span class="history-value">{{ formatValue(item.current_value, item.metric_code) }}</span>
+              </div>
+            </div>
+          </div>
+
           <div v-if="hasDistributionData" class="chart-panel">
               <span class="chart-title">{{ alertChartTitle }}</span>
              <div class="chart-legend">
@@ -980,5 +991,43 @@ onUnmounted(() => {
 
 .type-tab {
   background: transparent;
+}
+
+.history-panel {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid rgba(160, 172, 200, 0.28);
+  border-radius: 10px;
+  background: rgba(247, 249, 252, 0.72);
+}
+
+.history-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2c3558;
+  margin-bottom: 8px;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #4a536f;
+}
+
+.history-time {
+  color: #6b7280;
+}
+
+.history-value {
+  font-weight: 600;
+  color: #1f2937;
 }
 </style>

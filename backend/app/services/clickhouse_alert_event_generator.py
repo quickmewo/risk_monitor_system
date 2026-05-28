@@ -22,6 +22,99 @@ SOURCE_PREFIX = "clickhouse"
 EVENT_BATCH_PREFIX = "ch_alert"
 
 
+def normalize_occurrence_hour(value: str | datetime | None = None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        raw = str(value).strip()
+        if not raw:
+            return None
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return parsed.replace(minute=0, second=0, microsecond=0).isoformat()
+
+
+def build_alert_identity_key_from_parts(
+    *,
+    country: str,
+    object_type: str,
+    object_code: str,
+    metric_code: str,
+    granularity: str,
+    scene: str,
+    os: str,
+    customer_group: str,
+    app_id: str,
+    channel: str,
+    aggregation_level: str,
+    rule_code: str | None,
+    source: str = SOURCE_PREFIX,
+) -> str:
+    parts = [
+        source,
+        country,
+        object_type,
+        object_code,
+        metric_code,
+        granularity,
+        scene,
+        os,
+        customer_group,
+        app_id,
+        channel,
+        aggregation_level,
+        rule_code or "",
+    ]
+    return "|".join(str(part) for part in parts)
+
+
+def build_alert_identity_key(preview: AlertPreviewDTO) -> str:
+    mr = preview.metric_result
+    rule_code = preview.rule.rule_code if preview.rule else ""
+    return build_alert_identity_key_from_parts(
+        country=mr.country,
+        object_type=mr.object_type,
+        object_code=mr.object_code,
+        metric_code=mr.metric_code,
+        granularity=mr.granularity,
+        scene=mr.scene,
+        os=mr.os,
+        customer_group=mr.customer_group,
+        app_id=mr.app_id,
+        channel=mr.channel,
+        aggregation_level=mr.aggregation_level,
+        rule_code=rule_code,
+    )
+
+
+def alert_identity_key_for_event(event: AlertEvent) -> str:
+    reason_struct = _parse_reason_struct(getattr(event, "reason_struct_json", None))
+    existing = reason_struct.get("alert_identity_key")
+    if existing:
+        return str(existing)
+    return build_alert_identity_key_from_parts(
+        country=event.country,
+        object_type=event.object_type,
+        object_code=event.object_code,
+        metric_code=event.metric_code,
+        granularity=event.granularity,
+        scene=event.scene,
+        os=event.os,
+        customer_group=event.customer_group,
+        app_id=event.app_id,
+        channel=event.channel,
+        aggregation_level=event.aggregation_level,
+        rule_code=event.rule_code,
+    )
+
+
+def occurrence_hour_for_event(event: AlertEvent) -> str | None:
+    reason_struct = _parse_reason_struct(getattr(event, "reason_struct_json", None))
+    value = reason_struct.get("occurrence_hour")
+    return str(value) if value else None
+
+
 def make_event_batch_id(
     *,
     country: str,
@@ -35,27 +128,10 @@ def make_event_batch_id(
     return f"{EVENT_BATCH_PREFIX}_{country}_{object_code}_{metric_code}_{stat_date}_{granularity}_{run_ts}_{uuid.uuid4().hex[:8]}"
 
 
-def build_dedup_key(preview: AlertPreviewDTO) -> str:
+def build_dedup_key(preview: AlertPreviewDTO, occurrence_hour: str | None = None) -> str:
     mr = preview.metric_result
-    rule_code = preview.rule.rule_code if preview.rule else ""
-    parts = [
-        SOURCE_PREFIX,
-        mr.country,
-        mr.object_type,
-        mr.object_code,
-        mr.metric_code,
-        mr.stat_date,
-        mr.granularity,
-        mr.scene,
-        mr.os,
-        mr.customer_group,
-        mr.app_id,
-        mr.channel,
-        mr.aggregation_level,
-        rule_code,
-        preview.level,
-    ]
-    return "|".join(str(part) for part in parts)
+    occurrence = occurrence_hour or f"{mr.stat_date}|{mr.granularity}"
+    return "|".join([build_alert_identity_key(preview), str(occurrence)])
 
 
 def candidate_previews(previews: list[AlertPreviewDTO]) -> list[AlertPreviewDTO]:
@@ -76,15 +152,18 @@ async def build_alert_event_generation_plan(
     mapping,
     event_batch_id: str,
     session: AsyncSession,
+    occurrence_hour: str | datetime | None = None,
 ) -> dict:
     candidates = candidate_previews(previews)
+    normalized_occurrence_hour = normalize_occurrence_hour(occurrence_hour)
     rule_by_code = {rule.rule_code: rule for rule in rules}
-    dedup_keys = [build_dedup_key(preview) for preview in candidates]
+    dedup_keys = [build_dedup_key(preview, normalized_occurrence_hour) for preview in candidates]
     existing_keys = await _existing_dedup_keys(session, dedup_keys)
 
     events = []
     for preview in candidates:
-        dedup_key = build_dedup_key(preview)
+        dedup_key = build_dedup_key(preview, normalized_occurrence_hour)
+        alert_identity_key = build_alert_identity_key(preview)
         duplicate = dedup_key in existing_keys
         payload = _build_alert_event_payload(
             preview=preview,
@@ -92,12 +171,16 @@ async def build_alert_event_generation_plan(
             mapping=mapping,
             dedup_key=dedup_key,
             event_batch_id=event_batch_id,
+            alert_identity_key=alert_identity_key,
+            occurrence_hour=normalized_occurrence_hour,
         )
         events.append(
             {
                 "would_insert": not duplicate,
                 "duplicate": duplicate,
                 "dedup_key": dedup_key,
+                "alert_identity_key": alert_identity_key,
+                "occurrence_hour": normalized_occurrence_hour,
                 "payload": payload,
             }
         )
@@ -132,6 +215,16 @@ async def _existing_dedup_keys(session: AsyncSession, dedup_keys: list[str]) -> 
     return {row[0] for row in result.all()}
 
 
+def _parse_reason_struct(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def _build_alert_event_payload(
     *,
     preview: AlertPreviewDTO,
@@ -139,6 +232,8 @@ def _build_alert_event_payload(
     mapping,
     dedup_key: str,
     event_batch_id: str,
+    alert_identity_key: str,
+    occurrence_hour: str | None,
 ) -> dict:
     mr = preview.metric_result
     reason_struct = dict(preview.reason_struct or {})
@@ -152,6 +247,8 @@ def _build_alert_event_payload(
             "history_snapshot": True,
             "generated_by": "stage5_clickhouse_alert_event",
             "metric_extra": metric_extra,
+            "alert_identity_key": alert_identity_key,
+            "occurrence_hour": occurrence_hour,
         }
     )
     return {

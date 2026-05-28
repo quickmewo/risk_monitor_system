@@ -13,6 +13,7 @@ from app.models import FeatureDistributionSnapshot
 
 BIN_METHOD_EQUAL_WIDTH_10 = "equal_width_10"
 WINDOW_TYPE_NATURAL_WEEK = "natural_week"
+WINDOW_TYPE_ROLLING_7D = "rolling_7d"
 WINDOW_ROLE_BASELINE = "baseline"
 
 

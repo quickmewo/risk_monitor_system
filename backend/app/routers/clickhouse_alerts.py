@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
@@ -14,6 +15,7 @@ from app.services.clickhouse_alert_event_generator import (
     build_alert_event_generation_plan,
     insert_alert_events_from_plan,
     make_event_batch_id,
+    normalize_occurrence_hour,
 )
 from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
 from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
@@ -51,6 +53,8 @@ def _event_summary(event: dict) -> dict:
         "would_insert": event["would_insert"],
         "duplicate": event["duplicate"],
         "dedup_key": event["dedup_key"],
+        "alert_identity_key": event.get("alert_identity_key"),
+        "occurrence_hour": event.get("occurrence_hour"),
         "object_type": payload["object_type"],
         "object_code": payload["object_code"],
         "metric_code": payload["metric_code"],
@@ -80,6 +84,7 @@ async def generate_clickhouse_alerts(
     expand_dimensions: bool = Query(True),
     max_rows: int | None = Query(None),
     confirm_write: bool = Query(False),
+    run_at: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     if not confirm_write:
@@ -95,6 +100,10 @@ async def generate_clickhouse_alerts(
 
     if granularity != "1d":
         return err("unsupported granularity; supported values: 1d", code=400)
+    try:
+        occurrence_hour = normalize_occurrence_hour(run_at or datetime.now(timezone.utc))
+    except ValueError as exc:
+        return err(f"invalid run_at: {exc}", code=400)
 
     rules_result = await db.execute(
         select(AlertRuleConfig).where(
@@ -157,6 +166,7 @@ async def generate_clickhouse_alerts(
         mapping=mapping,
         event_batch_id=event_batch_id,
         session=db,
+        occurrence_hour=occurrence_hour,
     )
     inserted_event_ids = await insert_alert_events_from_plan(plan=plan, session=db)
     await db.commit()
@@ -183,6 +193,8 @@ async def generate_clickhouse_alerts(
                 "metric_code": metric_code,
                 "expand_dimensions": expand_dimensions,
                 "max_rows": max_rows,
+                "run_at": run_at,
+                "occurrence_hour": occurrence_hour,
             },
             "preview_batch_id": preview_batch_id,
             "event_batch_id": event_batch_id,
