@@ -95,7 +95,8 @@ async def get_clickhouse_date_coverage(
     client = client or ClickHouseClient()
     date_column = get_date_column(mapping.country)
     feature_objects = list_clickhouse_objects(country=mapping.country, object_type="feature")
-    missing_rate_feature = feature_objects[0]["object_code"] if feature_objects else None
+    computable_feature = next((item for item in feature_objects if item.get("clickhouse_column_exists", True)), None)
+    missing_rate_feature = computable_feature["object_code"] if computable_feature else None
     missing_rate_expr = (
         f"countIf({get_feature_column(mapping.country, missing_rate_feature)} IS NOT NULL)"
         if missing_rate_feature
@@ -526,20 +527,30 @@ async def build_clickhouse_trend(
     metric_expr = _trend_metric_expr(mapping.country, object_type, object_code, metric_code)
     if metric_expr is None:
         return []
-    payload = await client.execute(
-        f"""
-            SELECT
-                toString({get_date_column(mapping.country)}) AS stat_date,
-                {metric_expr} AS value
-            FROM {mapping.full_table}
-            WHERE {get_date_column(mapping.country)} >= toDate({{start_date:String}})
-              AND {get_date_column(mapping.country)} <= toDate({{end_date:String}})
-            GROUP BY {get_date_column(mapping.country)}
-            ORDER BY {get_date_column(mapping.country)}
-            FORMAT JSON
-        """,
-        params={"start_date": start_date, "end_date": end_date},
-    )
+    try:
+        payload = await client.execute(
+            f"""
+                SELECT
+                    toString({get_date_column(mapping.country)}) AS stat_date,
+                    {metric_expr} AS value
+                FROM {mapping.full_table}
+                WHERE {get_date_column(mapping.country)} >= toDate({{start_date:String}})
+                  AND {get_date_column(mapping.country)} <= toDate({{end_date:String}})
+                GROUP BY {get_date_column(mapping.country)}
+                ORDER BY {get_date_column(mapping.country)}
+                FORMAT JSON
+            """,
+            params={"start_date": start_date, "end_date": end_date},
+        )
+    except Exception as exc:
+        message = str(exc)
+        if (
+            "Unknown expression identifier" not in message
+            and "Unknown expression or function identifier" not in message
+            and "UNKNOWN_IDENTIFIER" not in message
+        ):
+            raise
+        return []
     return [
         {"stat_date": row["stat_date"], "value": row.get("value"), "baseline": None, "level": "normal"}
         for row in payload.get("data", [])
@@ -984,14 +995,26 @@ def _known_unavailable_metrics(object_type: str, object_code: str) -> list[Realt
 
 def _metadata_feature_objects(country: str) -> list[dict[str, Any]]:
     catalog = MetadataCatalog()
-    if catalog.is_enabled():
-        try:
-            rows = catalog.list_feature_objects(country)
-            if rows:
-                return rows
-        except MetadataCatalogUnavailableError:
-            pass
-    return _clickhouse_feature_objects(country)
+    if not catalog.is_enabled():
+        return []
+    try:
+        rows = catalog.list_feature_objects(country)
+    except MetadataCatalogUnavailableError:
+        return []
+    return _mark_clickhouse_feature_availability(country, rows)
+
+
+def _mark_clickhouse_feature_availability(country: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    existing = set(_clickhouse_feature_names(country))
+    marked_rows: list[dict[str, Any]] = []
+    for item in rows:
+        object_code = item.get("object_code")
+        column_exists = object_code in existing
+        marked = dict(item)
+        marked["clickhouse_column_exists"] = column_exists
+        marked["query_unavailable_reason"] = None if column_exists else "当前国家 ClickHouse 表中不存在此列，无法计算。"
+        marked_rows.append(marked)
+    return marked_rows
 
 
 def _clickhouse_feature_objects(country: str) -> list[dict[str, Any]]:
@@ -1008,11 +1031,8 @@ def _clickhouse_feature_objects(country: str) -> list[dict[str, Any]]:
         except MetadataCatalogUnavailableError:
             definition_by_name = {}
 
-    payload = ClickHouseClient()._execute_sync(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON", {})
-    rows = payload.get("data") or []
-    feature_names = [name for name in (_clickhouse_feature_name(row.get("name")) for row in rows) if name]
     items: list[dict[str, Any]] = []
-    for index, feature_name in enumerate(feature_names, start=1):
+    for index, feature_name in enumerate(_clickhouse_feature_names(country), start=1):
         definition = definition_by_name.get(feature_name, {})
         description = str(
             definition.get("description")
@@ -1034,6 +1054,16 @@ def _clickhouse_feature_objects(country: str) -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+def _clickhouse_feature_names(country: str) -> list[str]:
+    try:
+        mapping = resolve_clickhouse_table(country)
+    except Exception:
+        return []
+    payload = ClickHouseClient()._execute_sync(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON", {})
+    rows = payload.get("data") or []
+    return [name for name in (_clickhouse_feature_name(row.get("name")) for row in rows) if name]
 
 
 def _clickhouse_feature_name(column_name: Any) -> str | None:

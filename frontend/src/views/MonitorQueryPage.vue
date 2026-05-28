@@ -97,7 +97,10 @@
             @click="selectObject(obj)"
           >
             <div class="q-result-main">
-              <div class="q-result-name">{{ obj.object_name || obj.object_code }}</div>
+              <div class="q-result-name">
+                {{ obj.object_name || obj.object_code }}
+                <span v-if="obj.monitor_scope === 'global'" class="badge b-gray" style="margin-left:6px">全局</span>
+              </div>
               <div class="q-result-meta">{{ objectTypeLabel(obj.object_type) }} · {{ obj.object_code }}</div>
             </div>
           </div>
@@ -120,8 +123,11 @@
         <template v-else-if="detail">
           <div class="q-panel">
             <div class="detail-title-row">
-              <span class="detail-name">{{ detail.object.object_name || detail.object.object_code }}</span>
-              <span class="badge" :class="statusBadgeClass(detail.latest_status)">{{ statusLabel(detail.latest_status) }}</span>
+              <div>
+                <div class="detail-name">{{ detail.object.object_name || detail.object.object_code }}</div>
+                <div v-if="detail.object.clickhouse_column_exists === false" class="detail-subnote">在当前国家 ClickHouse 表中不存在此列，无法计算。</div>
+              </div>
+              <span class="badge" :class="statusBadgeClass(detail.object.clickhouse_column_exists === false ? 'unavailable' : detail.latest_status)">{{ statusLabel(detail.object.clickhouse_column_exists === false ? 'unavailable' : detail.latest_status) }}</span>
               <span class="badge b-gray">{{ objectTypeLabel(detail.object.object_type) }}</span>
             </div>
 
@@ -260,6 +266,9 @@ const distChartRef = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
 let distChart: echarts.ECharts | null = null
 let keywordTimer: ReturnType<typeof setTimeout> | null = null
+let objectLoadSeq = 0
+
+const OBJECT_PAGE_SIZE = 100
 
 const baselineText = computed(() => {
   if (baselineMode.value === 'snapshot') return '上线快照'
@@ -269,7 +278,7 @@ const baselineText = computed(() => {
 const displayedStatDate = computed(() => statDate.value || todayDate())
 const emptyObjectMessage = computed(() => {
   if (dimensions.value?.real_object_catalog_ready === false) {
-    return dimensions.value.real_object_catalog_message || '当前未接通真实对象目录'
+    return dimensions.value.real_object_catalog_message || '当前国家尚未配置 monitored feature'
   }
   return '无匹配对象'
 })
@@ -362,6 +371,7 @@ function statusLabel(status: string) {
   if (status === 'no_rule') return '无规则'
   if (status === 'pending') return '待评估'
   if (status === 'display_only') return '仅展示'
+  if (status === 'unavailable') return '不可计算'
   return '未加载'
 }
 
@@ -562,24 +572,33 @@ async function loadDimensions() {
 }
 
 async function loadObjects() {
+  const seq = ++objectLoadSeq
   loading.value = true
   try {
-    const res = await getObjects({
+    const baseParams = {
       object_type: objectTypeFilter.value || undefined,
       keyword: keyword.value || undefined,
       country: currentCountry.value,
-      source: 'clickhouse',
-      page_size: 100,
-    })
-    objects.value = res.items
+      source: 'clickhouse' as const,
+      page_size: OBJECT_PAGE_SIZE,
+    }
+    const firstPage = await getObjects({ ...baseParams, page: 1 })
+    const pageCount = Math.ceil(firstPage.total / firstPage.page_size)
+    const allItems = [...firstPage.items]
+    for (let page = 2; page <= pageCount; page += 1) {
+      const nextPage = await getObjects({ ...baseParams, page })
+      allItems.push(...nextPage.items)
+    }
+    if (seq !== objectLoadSeq) return
+    objects.value = allItems
     const targetType = String(route.query.object_type || '')
     const targetCode = String(route.query.object_code || '')
     const initial = chooseInitialObject(targetType, targetCode)
     if (initial) await selectObject(initial)
   } catch (e) {
-    console.error('loadObjects failed', e)
+    if (seq === objectLoadSeq) console.error('loadObjects failed', e)
   } finally {
-    loading.value = false
+    if (seq === objectLoadSeq) loading.value = false
   }
 }
 
@@ -645,6 +664,11 @@ async function selectObject(obj: MonitorObject) {
       app_id: appFilter.value,
       channel: channelFilter.value,
     })
+    detail.value.object = {
+      ...detail.value.object,
+      clickhouse_column_exists: obj.clickhouse_column_exists,
+      query_unavailable_reason: obj.query_unavailable_reason,
+    }
     if (detail.value.effective_stat_date && detail.value.effective_stat_date !== statDate.value) {
       statDate.value = detail.value.effective_stat_date
     }
@@ -796,6 +820,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.detail-subnote {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #d97706;
+}
+
 .date-display-label {
   font-size: 12px;
   color: #5a6280;

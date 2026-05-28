@@ -223,6 +223,10 @@ export interface MonitorObject {
   country: string
   description: string | null
   is_active: boolean
+  bid?: string
+  monitor_scope?: 'country' | 'global' | string
+  clickhouse_column_exists?: boolean
+  query_unavailable_reason?: string | null
 }
 
 export interface ObjectListResponse {

@@ -78,15 +78,7 @@ class MetadataCatalog:
     def list_feature_objects(self, country: str) -> list[dict[str, Any]]:
         resolution = self.resolve_country_bids(country)
         definition_by_name = self._feature_definition_map()
-        monitored_rows = self._query(
-            """
-            SELECT bid, feature_name, reason
-            FROM feature_monitored
-            WHERE bid = %s
-            ORDER BY feature_name
-            """,
-            (resolution.primary_bid,),
-        )
+        monitored_rows = self._monitored_feature_rows(resolution)
 
         feature_rows: list[dict[str, Any]] = []
         if monitored_rows:
@@ -94,10 +86,13 @@ class MetadataCatalog:
                 feature_name = str(row.get("feature_name") or "").strip()
                 if not self._is_feature_candidate(feature_name):
                     continue
+                row_bid = str(row.get("bid") or "").strip()
                 feature_rows.append(
                     {
                         "feature_name": feature_name,
                         "reason": row.get("reason"),
+                        "bid": row_bid,
+                        "monitor_scope": "global" if not row_bid else "country",
                         **definition_by_name.get(feature_name, {}),
                     }
                 )
@@ -107,6 +102,8 @@ class MetadataCatalog:
                 feature_rows.append(
                     {
                         "feature_name": feature_name,
+                        "bid": resolution.primary_bid,
+                        "monitor_scope": "country",
                         **definition_by_name.get(feature_name, {}),
                     }
                 )
@@ -116,6 +113,7 @@ class MetadataCatalog:
             feature_name = str(row.get("feature_name") or "").strip()
             if not feature_name:
                 continue
+            row_bid = str(row.get("bid") or "").strip()
             description = str(row.get("description") or row.get("reason") or row.get("output_name") or "").strip()
             items.append(
                 {
@@ -124,14 +122,43 @@ class MetadataCatalog:
                     "object_code": feature_name,
                     "object_name": feature_name,
                     "country": resolution.country,
-                    "description": description or f"Feature {feature_name} from metadata bid={resolution.primary_bid}",
+                    "description": description or f"Feature {feature_name} from metadata bid={row_bid or 'GLOBAL'}",
                     "is_active": 1,
-                    "bid": resolution.primary_bid,
+                    "bid": row_bid,
+                    "monitor_scope": row.get("monitor_scope") or ("global" if not row_bid else "country"),
                     "feature_type": row.get("feature_type"),
                     "source": row.get("source"),
                 }
             )
         return items
+
+    def _monitored_feature_rows(self, resolution: CountryBidResolution) -> list[dict[str, Any]]:
+        bid_values = list(resolution.bids)
+        bid_placeholders = ",".join(["%s"] * len(bid_values))
+        rows = self._query(
+            f"""
+            SELECT bid, feature_name, reason
+            FROM feature_monitored
+            WHERE bid IN ({bid_placeholders})
+               OR bid = ''
+            ORDER BY feature_name, CASE WHEN bid = '' THEN 1 ELSE 0 END, bid
+            """,
+            tuple(bid_values),
+        )
+        by_feature_name: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            feature_name = str(row.get("feature_name") or "").strip()
+            if not feature_name or not self._is_feature_candidate(feature_name):
+                continue
+            row_bid = str(row.get("bid") or "").strip()
+            existing = by_feature_name.get(feature_name)
+            if existing is None:
+                by_feature_name[feature_name] = dict(row)
+                continue
+            existing_bid = str(existing.get("bid") or "").strip()
+            if existing_bid == "" and row_bid != "":
+                by_feature_name[feature_name] = dict(row)
+        return [by_feature_name[name] for name in sorted(by_feature_name)]
 
     def _feature_definition_map(self) -> dict[str, dict[str, Any]]:
         rows = self._query(
