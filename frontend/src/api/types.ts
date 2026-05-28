@@ -46,6 +46,7 @@ export interface AlertCenterItem {
   source_info?: AlertSourceInfo
   alert_identity_key?: string | null
   occurrence_hour?: string | null
+  triggered_at?: string | null
 }
 
 export interface AlertSourceInfo {

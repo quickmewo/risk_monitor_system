@@ -1,6 +1,7 @@
 """Alert center API endpoints."""
 from __future__ import annotations
 import json
+from datetime import timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, func, or_
@@ -40,6 +41,28 @@ def _latest_events_by_identity(events: list[AlertEvent]) -> list[AlertEvent]:
         if key not in latest:
             latest[key] = event
     return list(latest.values())
+
+
+def _format_event_time(ev: AlertEvent) -> str:
+    if ev.created_at:
+        return (ev.created_at + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+    occurrence_hour = occurrence_hour_for_event(ev)
+    if occurrence_hour:
+        raw = occurrence_hour.replace("T", " ").replace("Z", "")[:19]
+        return _format_utc_text_as_beijing(raw)
+    return ev.stat_date
+
+
+def _format_utc_text_as_beijing(value: str) -> str:
+    from datetime import datetime
+
+    try:
+        return (datetime.strptime(value, "%Y-%m-%d %H:%M:%S") + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        try:
+            return (datetime.strptime(value, "%Y-%m-%d %H:%M") + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return value
 
 
 def _monitored_feature_count(country: str | None) -> int | None:
@@ -201,6 +224,7 @@ async def alerts_center(
                 "source_info": build_source_info(ev, compact=True),
                 "alert_identity_key": alert_identity_key_for_event(ev),
                 "occurrence_hour": occurrence_hour_for_event(ev),
+                "triggered_at": _format_event_time(ev),
             })
 
         return ok({

@@ -73,10 +73,7 @@
                 <div class="tg-group-hd">
                   <div class="dot" :class="levelDotClass(grp.group_level)"></div>
                   <div>
-                    <div class="tg-group-name">
-                      <span>{{ grp.object_code }}</span>
-                      <span v-if="latestGroupTriggerTime(grp)" class="tg-trigger-time">{{ latestGroupTriggerTime(grp) }}</span>
-                    </div>
+                    <div class="tg-group-name">{{ grp.object_code }}</div>
                     <div class="tg-group-type">
                       {{ objectTypeLabel(grp.object_type) }} · {{ leftMetricLabel(grp.metric_code) }}
                     </div>
@@ -89,13 +86,16 @@
                   :class="{ active: selectedEventId === ev.event_id }"
                   @click="selectAlert(ev)"
                 >
-                  <div class="dim-tags">
-                    <span
-                      v-for="tag in buildLeftListDimensionTags(ev)"
-                      :key="`${tag.type}-${tag.label}`"
-                      class="dtag"
-                      :class="[tag.type, { hl: selectedEventId === ev.event_id }]"
-                    >{{ tag.label }}</span>
+                  <div class="dim-row">
+                    <div class="dim-tags">
+                      <span
+                        v-for="tag in buildLeftListDimensionTags(ev)"
+                        :key="`${tag.type}-${tag.label}`"
+                        class="dtag"
+                        :class="[tag.type, { hl: selectedEventId === ev.event_id }]"
+                      >{{ tag.label }}</span>
+                    </div>
+                    <span v-if="alertTriggerTime(ev)" class="tg-trigger-time">{{ alertTriggerTime(ev) }}</span>
                   </div>
                 </div>
               </div>
@@ -204,17 +204,6 @@
             </template>
           </div>
 
-          <div v-if="detail.history?.length" class="history-panel">
-            <div class="history-title">触发历史</div>
-            <div class="history-list">
-              <div v-for="item in detail.history" :key="item.event_id" class="history-row">
-                <span class="badge" :class="levelBadgeClass(item.level)">{{ levelBadgeText(item.level) }}</span>
-                <span class="history-time">{{ item.occurrence_hour || item.created_at || item.stat_date }}</span>
-                <span class="history-value">{{ formatValue(item.current_value, item.metric_code) }}</span>
-              </div>
-            </div>
-          </div>
-
           <div v-if="hasDistributionData" class="chart-panel">
               <span class="chart-title">{{ alertChartTitle }}</span>
              <div class="chart-legend">
@@ -303,21 +292,39 @@ function dimSortKey(item: AlertCenterItem) {
   return [d.app_id, d.channel, d.customer_group].join('|')
 }
 
-function latestGroupTriggerTime(group: AlertGroupItem) {
-  const values = group.events
-    .map((item) => item.occurrence_hour || item.source_info?.event_batch_id || item.stat_date)
-    .filter(Boolean) as string[]
-  if (!values.length) return ''
-  const sorted = values.sort()
-  return formatTriggerTime(sorted[sorted.length - 1])
+function alertTriggerTime(item: AlertCenterItem) {
+  return formatTriggerTime(item.triggered_at)
+    || formatUtcTriggerTime(item.occurrence_hour)
+    || formatBatchTriggerTime(item.source_info?.event_batch_id)
 }
 
-function formatTriggerTime(value: string | undefined) {
+function formatTriggerTime(value: string | null | undefined) {
   if (!value) return ''
   const normalized = value.replace('T', ' ').replace(/\+.*$/, '').replace(/Z$/, '')
-  if (/^\d{4}-\d{2}-\d{2} \d{2}/.test(normalized)) return normalized.slice(5, 16)
-  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return normalized.slice(5)
-  return value
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(normalized)) return normalized.slice(0, 19)
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(normalized)) return `${normalized.slice(0, 16)}:00`
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return `${normalized} 00:00:00`
+  return ''
+}
+
+function formatUtcTriggerTime(value: string | null | undefined) {
+  const normalized = formatTriggerTime(value)
+  if (!normalized) return ''
+  const utcMillis = Date.parse(`${normalized.replace(' ', 'T')}Z`)
+  if (Number.isNaN(utcMillis)) return normalized
+  return formatBeijingDate(new Date(utcMillis + 8 * 60 * 60 * 1000))
+}
+
+function formatBatchTriggerTime(value: string | null | undefined) {
+  const match = value?.match(/(\d{8})T(\d{6})Z/)
+  if (!match) return ''
+  const [, date, time] = match
+  return formatUtcTriggerTime(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)} ${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}`)
+}
+
+function formatBeijingDate(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`
 }
 
 const leftPanelGroups = computed(() => {
@@ -1013,49 +1020,19 @@ onUnmounted(() => {
   background: transparent;
 }
 
+.dim-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
 .tg-trigger-time {
-  margin-left: 8px;
+  margin-left: auto;
   font-size: 12px;
   font-weight: 400;
   color: #8a92a6;
   white-space: nowrap;
-}
-
-.history-panel {
-  margin: 12px 0;
-  padding: 12px;
-  border: 1px solid rgba(160, 172, 200, 0.28);
-  border-radius: 10px;
-  background: rgba(247, 249, 252, 0.72);
-}
-
-.history-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #2c3558;
-  margin-bottom: 8px;
-}
-
-.history-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.history-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: #4a536f;
-}
-
-.history-time {
-  color: #6b7280;
-}
-
-.history-value {
-  font-weight: 600;
-  color: #1f2937;
 }
 </style>
