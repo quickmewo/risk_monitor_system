@@ -8,7 +8,7 @@ from itertools import product
 from typing import Any
 
 from app.schemas.metric_result_dto import MetricResultDTO
-from app.services.clickhouse_client import ClickHouseClient
+from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
 from app.services.clickhouse_mapping import (
     ClickHouseTableMapping,
     UnsupportedClickHouseLogicalField,
@@ -66,6 +66,8 @@ def list_clickhouse_objects(
 ) -> list[dict]:
     normalized_country = (country or "ID").strip().upper()
     rows = _metadata_feature_objects(normalized_country)
+    if not rows:
+        rows = _clickhouse_feature_objects(normalized_country)
     if object_type:
         rows = [item for item in rows if item["object_type"] == object_type]
     if keyword:
@@ -1060,9 +1062,9 @@ def _clickhouse_feature_objects(country: str) -> list[dict[str, Any]]:
 def _clickhouse_feature_names(country: str) -> list[str]:
     try:
         mapping = resolve_clickhouse_table(country)
-    except Exception:
+        payload = ClickHouseClient()._execute_sync(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON", {})
+    except (UnsupportedClickHouseLogicalField, ClickHouseQueryError, ValueError):
         return []
-    payload = ClickHouseClient()._execute_sync(f"DESCRIBE TABLE {mapping.full_table} FORMAT JSON", {})
     rows = payload.get("data") or []
     return [name for name in (_clickhouse_feature_name(row.get("name")) for row in rows) if name]
 

@@ -20,6 +20,12 @@ def _int_env(name: str, default: int) -> int:
 
 
 @dataclass(frozen=True)
+class AlertSchedulerSettings:
+    enabled: bool
+    interval_seconds: int
+
+
+@dataclass(frozen=True)
 class ClickHouseSettings:
     host: str
     port: int
@@ -47,6 +53,13 @@ class MetadataMySQLSettings:
     @property
     def is_configured(self) -> bool:
         return bool(self.host and self.database and self.user)
+
+
+def get_alert_scheduler_settings() -> AlertSchedulerSettings:
+    return AlertSchedulerSettings(
+        enabled=_bool_env("ENABLE_HOURLY_MISSING_RATE_ALERTS", False),
+        interval_seconds=_int_env("HOURLY_MISSING_RATE_ALERT_INTERVAL_SECONDS", 3600),
+    )
 
 
 def get_clickhouse_settings() -> ClickHouseSettings:

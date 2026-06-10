@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.main import app
 from app.routers import clickhouse_probe
 from app.services.clickhouse_client import ClickHouseQueryError
-from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
+from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, list_supported_clickhouse_countries, resolve_clickhouse_table
 
 
 def test_clickhouse_country_mapping_id():
@@ -17,14 +17,34 @@ def test_clickhouse_country_mapping_id():
     assert mapping.country == "ID"
     assert mapping.bid == "id01"
     assert mapping.database == "udp"
-    assert mapping.table == "feature_id01"
-    assert mapping.full_table == "udp.feature_id01"
+    assert mapping.table in {"decision_id01", "feature_id01"}
+    assert mapping.full_table in {"udp.decision_id01", "udp.feature_id01"}
 
 
 def test_clickhouse_country_mapping_lowercase_id():
     mapping = resolve_clickhouse_table("id")
     assert mapping.country == "ID"
-    assert mapping.full_table == "udp.feature_id01"
+    assert mapping.full_table in {"udp.decision_id01", "udp.feature_id01"}
+
+
+@pytest.mark.parametrize(
+    ("country", "bid", "table"),
+    [
+        ("BD", "bd01", "decision_bd01"),
+        ("GH", "gh01", "decision_gh01"),
+        ("MX", "mx01", "decision_mx01"),
+        ("NG", "ng01", "decision_ng01"),
+    ],
+)
+def test_clickhouse_country_mapping_decision_fallbacks(country, bid, table):
+    mapping = resolve_clickhouse_table(country)
+    assert mapping.country == country
+    assert mapping.bid == bid
+    assert mapping.table == table
+
+
+def test_supported_countries_include_decision_fallbacks():
+    assert {"BD", "GH", "ID", "MX", "NG"}.issubset(set(list_supported_clickhouse_countries()))
 
 
 @pytest.mark.parametrize(

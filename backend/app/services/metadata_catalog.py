@@ -75,9 +75,11 @@ class MetadataCatalog:
         primary_bid = sorted(bids, key=lambda bid: (-monitored_counts.get(bid, 0), bid))[0]
         return CountryBidResolution(country=normalized_country.upper(), bids=bids, primary_bid=primary_bid)
 
-    def count_monitored_features(self, country: str) -> int:
-        resolution = self.resolve_country_bids(country)
-        return len(self._monitored_feature_rows(resolution))
+    def count_monitored_features(self, country: str | None = None) -> int:
+        if country:
+            resolution = self.resolve_country_bids(country)
+            return len(self._monitored_feature_rows(resolution))
+        return len(self._all_monitored_feature_names())
 
     def list_feature_objects(self, country: str) -> list[dict[str, Any]]:
         resolution = self.resolve_country_bids(country)
@@ -163,6 +165,23 @@ class MetadataCatalog:
             if existing_bid == "" and row_bid != "":
                 by_feature_name[feature_name] = dict(row)
         return [by_feature_name[name] for name in sorted(by_feature_name)]
+
+    def _all_monitored_feature_names(self) -> list[str]:
+        rows = self._query(
+            """
+            SELECT DISTINCT feature_name
+            FROM feature_monitored
+            WHERE feature_name IS NOT NULL
+              AND feature_name != ''
+            ORDER BY feature_name
+            """,
+            (),
+        )
+        return [
+            str(row.get("feature_name") or "").strip()
+            for row in rows
+            if self._is_feature_candidate(str(row.get("feature_name") or "").strip())
+        ]
 
     def _feature_definition_map(self) -> dict[str, dict[str, Any]]:
         rows = self._query(

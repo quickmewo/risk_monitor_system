@@ -29,7 +29,7 @@
       <div class="left-panel">
         <div class="panel-hd">
           <span class="panel-title">待关注预警</span>
-          <span class="q-toolbar-mini">{{ items.length }} 条</span>
+          <span class="q-toolbar-mini">{{ pendingAlertCount }} 条</span>
         </div>
         <div class="list-toolbar">
           <div class="search-row">
@@ -386,9 +386,10 @@ const alertChartTitle = computed(() => {
   return '分布对比 — 当前日期 vs 基线'
 })
 const granularityLabel = computed(() => granularityFilterLabel(granularity.value))
+const pendingAlertCount = computed(() => total.value)
 const summaryCards = computed(() => {
   const targetByType = summary.value.monitor_target_by_object_type || {}
-  const monitorTargetCount = summary.value.monitor_target_count ?? summary.value.total_objects
+  const monitorTargetCount = summary.value.monitor_target_count ?? 0
   const p0TargetCount = summary.value.p0_target_count ?? summary.value.p0_count
   const p1TargetCount = summary.value.p1_target_count ?? summary.value.p1_count
   const normalTargetCount = summary.value.normal_target_count ?? Math.max(monitorTargetCount - p0TargetCount - p1TargetCount, 0)

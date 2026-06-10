@@ -1,8 +1,9 @@
 import os
 import sys
+from datetime import datetime
 
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -581,10 +582,30 @@ async def test_clickhouse_alert_generate_keeps_hourly_events_but_center_aggregat
         assert next_hour_data["summary"]["duplicate_count"] == 0
         assert next_hour_data["events"][0]["occurrence_hour"] == "2026-05-28T11:00:00"
 
-        center_data = center.json()["data"]
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(AlertEvent)
+                .where(AlertEvent.id == first_data["inserted_event_ids"][0])
+                .values(created_at=datetime(2026, 5, 28, 10, 0, 1))
+            )
+            await session.execute(
+                update(AlertEvent)
+                .where(AlertEvent.id == next_hour_data["inserted_event_ids"][0])
+                .values(created_at=datetime(2026, 5, 28, 11, 0, 2))
+            )
+            await session.commit()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            refreshed_center = await client.get(
+                "/api/v1/alerts/center",
+                params={"country": "ID", "source": "clickhouse", "object_type": "feature", "keyword": "credit_score", "page_size": 20},
+            )
+
+        center_data = refreshed_center.json()["data"]
         items = [item for item in center_data["items"] if item["object_code"] == "credit_score" and item["metric_code"] == "missing_rate"]
         assert len(items) == 1
         assert items[0]["occurrence_hour"] == "2026-05-28T11:00:00"
+        assert items[0]["triggered_at"] == "2026-05-28 19:00:02"
         assert center_data["total"] == 1
         assert await _count_rows(MetricResult) == metric_before
     finally:

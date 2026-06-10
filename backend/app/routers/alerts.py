@@ -22,8 +22,7 @@ from app.services.alert_source_utils import (
     source_filter_condition,
 )
 from app.services.clickhouse_alert_event_generator import alert_identity_key_for_event, occurrence_hour_for_event
-from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_rows
-from app.services.metadata_catalog import MetadataCatalog, MetadataCatalogUnavailableError
+from app.services.clickhouse_realtime_metrics import build_clickhouse_metric_rows, list_clickhouse_objects
 from app.services.kpi_card_builder import build_detail_kpi_cards, enrich_kpi_cards_with_chart_blocks
 from app.services.object_distribution_builder import build_chart_blocks
 
@@ -36,7 +35,12 @@ LEGACY_SOURCE_DEPRECATED_MESSAGE = (
 
 def _latest_events_by_identity(events: list[AlertEvent]) -> list[AlertEvent]:
     latest: dict[str, AlertEvent] = {}
-    for event in events:
+    ordered_events = sorted(
+        events,
+        key=lambda event: (event.created_at, event.stat_date, event.id),
+        reverse=True,
+    )
+    for event in ordered_events:
         key = alert_identity_key_for_event(event)
         if key not in latest:
             latest[key] = event
@@ -65,16 +69,8 @@ def _format_utc_text_as_beijing(value: str) -> str:
             return value
 
 
-def _monitored_feature_count(country: str | None) -> int | None:
-    if not country:
-        return None
-    catalog = MetadataCatalog()
-    if not catalog.is_enabled():
-        return None
-    try:
-        return catalog.count_monitored_features(country)
-    except MetadataCatalogUnavailableError:
-        return None
+def _monitored_feature_count(country: str | None) -> int:
+    return len(list_clickhouse_objects(country=country or "ID", object_type="feature"))
 
 
 def _identity_filters(ev: AlertEvent) -> list:
@@ -165,12 +161,9 @@ async def alerts_center(
         p0_target_count = p0_count
         p1_target_count = p1_count
 
-        # Summary cards for the default runtime are alert-identity based so hourly
-        # ClickHouse event rows do not inflate active alert counts.
-        monitored_feature_count = _monitored_feature_count(country)
-        feature_target_count = monitored_feature_count if monitored_feature_count is not None else by_object_type.get("feature", 0)
-        model_target_count = by_object_type.get("model_score", 0)
-        rule_target_count = by_object_type.get("rule", 0)
+        feature_target_count = _monitored_feature_count(country)
+        model_target_count = 0
+        rule_target_count = 0
         monitor_target_count = feature_target_count + model_target_count + rule_target_count
         monitor_target_by_object_type = {
             "feature": feature_target_count,

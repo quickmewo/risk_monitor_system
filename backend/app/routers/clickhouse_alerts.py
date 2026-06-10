@@ -19,6 +19,7 @@ from app.services.clickhouse_alert_event_generator import (
 )
 from app.services.clickhouse_client import ClickHouseClient, ClickHouseQueryError
 from app.services.clickhouse_mapping import UnsupportedClickHouseCountry, resolve_clickhouse_table
+from app.services.hourly_alert_scheduler import generate_hourly_missing_rate_alerts
 from app.services.clickhouse_realtime_metrics import (
     build_expanded_clickhouse_metric_rows,
     build_clickhouse_metric_rows,
@@ -71,6 +72,29 @@ def _event_summary(event: dict) -> dict:
         "channel": payload["channel"],
         "aggregation_level": payload["aggregation_level"],
     }
+
+
+@router.post("/generate-hourly-missing-rate")
+async def generate_hourly_missing_rate_alerts_once(
+    stat_date: str | None = Query(None),
+    run_at: str | None = Query(None),
+    countries: str | None = Query(None),
+    max_rows: int | None = Query(None),
+    confirm_write: bool = Query(False),
+):
+    if not confirm_write:
+        return err("confirm_write=true is required to write hourly missing_rate alert_event rows", code=400)
+    country_list = [item.strip().upper() for item in (countries or "").split(",") if item.strip()] or None
+    try:
+        result = await generate_hourly_missing_rate_alerts(
+            stat_date=stat_date,
+            run_at=run_at,
+            countries=country_list,
+            max_rows=max_rows,
+        )
+    except ValueError as exc:
+        return err(f"hourly missing_rate alert generation failed: {exc}", code=400)
+    return ok({"mode": "hourly_missing_rate_alert_generation", **result})
 
 
 @router.post("/generate")

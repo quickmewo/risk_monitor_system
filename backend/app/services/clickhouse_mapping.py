@@ -40,8 +40,17 @@ class ClickHouseTableMapping:
         }
 
 
+_COUNTRY_BID_FALLBACKS = {
+    "BD": "bd01",
+    "GH": "gh01",
+    "ID": "id01",
+    "MX": "mx01",
+    "NG": "ng01",
+}
+
 _MAPPINGS = {
-    "ID": ClickHouseTableMapping(country="ID", bid="id01", database="udp", table="feature_id01"),
+    country: ClickHouseTableMapping(country=country, bid=bid, database="udp", table=f"decision_{bid}")
+    for country, bid in _COUNTRY_BID_FALLBACKS.items()
 }
 
 
@@ -116,14 +125,27 @@ def resolve_clickhouse_table(country: str | None = "ID", bid: str | None = None)
         raise UnsupportedClickHouseCountry(f"unsupported ClickHouse country: {normalized or '<empty>'}")
     if explicit_bid and explicit_bid != mapping.bid:
         raise UnsupportedClickHouseCountry(f"unsupported ClickHouse bid for country {normalized}: {explicit_bid}")
-    return mapping
+    database = get_clickhouse_settings().database
+    decision_mapping = ClickHouseTableMapping(
+        country=mapping.country,
+        bid=mapping.bid,
+        database=database,
+        table=f"decision_{mapping.bid}",
+    )
+    if _clickhouse_table_exists(database, decision_mapping.table):
+        return decision_mapping
+    if normalized == "ID" and _clickhouse_table_exists(database, "feature_id01"):
+        return ClickHouseTableMapping(country="ID", bid="id01", database=database, table="feature_id01")
+    if not ClickHouseClient().settings.host or ClickHouseClient().settings.host in {"127.0.0.1", "localhost"}:
+        return decision_mapping
+    raise UnsupportedClickHouseCountry(f"no ClickHouse table found for country {normalized}: tried {decision_mapping.table}")
 
 
 def list_supported_clickhouse_countries() -> list[str]:
     countries = _decision_table_countries()
     if countries:
-        return countries
-    return [country for country in sorted(_MAPPINGS) if supports_clickhouse_country(country)]
+        return sorted(set(countries) | set(_COUNTRY_BID_FALLBACKS))
+    return sorted(set(_COUNTRY_BID_FALLBACKS) | {country for country in _MAPPINGS if supports_clickhouse_country(country)})
 
 
 @lru_cache(maxsize=64)
@@ -229,7 +251,7 @@ def _decision_table_countries() -> list[str]:
     for row in payload.get("data") or []:
         table_name = str(row.get("name") or "").strip()
         bid = _bid_from_decision_table_name(table_name)
-        if not bid:
+        if not bid or bid == "failures":
             continue
         country = _country_from_bid(bid, metadata_catalog)
         if country and country not in countries:
@@ -266,8 +288,8 @@ def _country_from_bid(bid: str, metadata_catalog: MetadataCatalog) -> str | None
         except MetadataCatalogUnavailableError:
             pass
 
-    for country, mapping in _MAPPINGS.items():
-        if mapping.bid == bid:
+    for country, fallback_bid in _COUNTRY_BID_FALLBACKS.items():
+        if fallback_bid == bid:
             return country
     return None
 
